@@ -22,8 +22,10 @@ def signed(permissions, ids=(), expires_in=3600, audience=None):
                  permissions=permissions, warehouse_ids=ids, expires_in=expires_in)
 
 
-def call(method, path, bearer=None, body=None):
-    headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+def call(method, path, bearer=None, body=None, headers=None):
+    headers = dict(headers or {})
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
     if body is not None:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(ORIGIN + path, method=method, headers=headers,

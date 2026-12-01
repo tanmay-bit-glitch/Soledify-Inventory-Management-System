@@ -140,6 +140,13 @@ class WarehouseService {
         scope.requireAccess(id);
         var current = find(id, true);
         if (current.active()) {
+            boolean hasActiveTransfers = db.sql("""
+                    SELECT EXISTS (SELECT 1 FROM stock_transfers WHERE (source_id = :id OR destination_id = :id)
+                        AND status IN ('APPROVED', 'DISPATCHED', 'IN_TRANSIT'))
+                    """).param("id", id).query(Boolean.class).single();
+            if (hasActiveTransfers) {
+                throw conflict("Resolve the warehouse's approved and in-transit transfers before deactivating it.");
+            }
             db.sql("UPDATE warehouses SET active = FALSE, version = version + 1 WHERE id = :id")
                     .param("id", id).update();
             audit(id, "WAREHOUSE_DEACTIVATED", scope.actor(), "Deactivated " + current.code() + ".");

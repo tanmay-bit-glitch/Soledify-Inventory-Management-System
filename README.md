@@ -1,6 +1,6 @@
 # Soledify Systems · Warehouse Management
 
-The Member 3 warehouse module covers the solar warehouse directory, site and capacity records, storage zones/racks/bins, inventory filters and CSV reporting, and stock and site history. The established stack is React, Vite and Tailwind with Spring Boot, JDBC, Flyway and MySQL. Warehouse screens use TypeScript.
+The Member 3 workspace covers solar warehouse management and cross-warehouse stock transfers. It includes site and capacity records, zones/racks/bins, inventory reporting, and the transfer workflow from draft through receipt. The stack is React, Vite and Tailwind with Spring Boot, JDBC, Flyway and MySQL. The frontend uses TypeScript.
 
 ## Run locally
 
@@ -60,6 +60,7 @@ With the local dev API and frontend running, run the API integration suite and t
 
 ```sh
 python3 scripts/test_warehouse_api.py
+python3 scripts/test_transfer_api.py
 export WAREHOUSE_E2E_MANAGER_TOKEN="$(python3 scripts/warehouse_token.py)"
 export WAREHOUSE_E2E_READER_TOKEN="$(python3 scripts/warehouse_token.py --read-only)"
 cd frontend
@@ -72,3 +73,5 @@ npm run test:e2e
 Use the [OpenAPI document](http://127.0.0.1:8080/v3/api-docs) or [Swagger UI](http://127.0.0.1:8080/swagger-ui.html). Swagger's authorization dialog accepts the same bearer token.
 
 See the [Phase 1 implementation and integration notes](docs/warehouse-phase-1.md) for the REST endpoint list, authentication claims, warehouse calculations, schema, and dependencies on shared services.
+
+See the [Phase 2 transfer workflow](docs/warehouse-phase-2.md) for permissions, stock rules, receipt retry behavior, and integration details.

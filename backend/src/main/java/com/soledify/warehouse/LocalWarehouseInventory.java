@@ -48,6 +48,10 @@ class LocalWarehouseInventory implements WarehouseInventory {
 
     @Override
     public StockSummary summary(WarehouseScope scope) {
+        long pending = db.sql("SELECT COUNT(*) FROM stock_transfers WHERE "
+                + "status IN ('PENDING_APPROVAL','APPROVED','DISPATCHED','IN_TRANSIT','RECEIVED') AND "
+                + scope.condition("source_id") + " AND " + scope.condition("destination_id"))
+                .params(scope.parameters()).query(Long.class).single();
         return db.sql("""
                 WITH warehouse_sku AS (
                     SELECT variant_id, SUM(physical * unit_cost) AS inventory_value,
@@ -69,7 +73,7 @@ class LocalWarehouseInventory implements WarehouseInventory {
                 """).params(scope.parameters())
                 .query((row, index) -> new StockSummary(row.getBigDecimal("total_value"), row.getLong("material_skus"),
                         row.getLong("reserved_skus"), row.getLong("available_skus"), row.getLong("incoming_skus"),
-                        row.getLong("outgoing_skus"), row.getLong("critical_shortages"), null))
+                        row.getLong("outgoing_skus"), row.getLong("critical_shortages"), pending))
                 .single();
     }
 

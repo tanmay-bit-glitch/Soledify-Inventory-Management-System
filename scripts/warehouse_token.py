@@ -54,5 +54,7 @@ if __name__ == "__main__":
     granted = ["warehouse.read"] if args.read_only else ["warehouse.read", "warehouse.manage"]
     if not args.warehouse_id:
         granted.append("warehouse.all")
+    if not args.read_only:
+        granted.extend(["transfer.create", "transfer.approve", "transfer.dispatch", "transfer.receive"])
     print(token(signing_key, subject=args.subject, audience=config.get("JWT_AUDIENCE", "soledify-warehouse"),
                 permissions=granted, warehouse_ids=args.warehouse_id))

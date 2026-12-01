@@ -8,7 +8,7 @@ export default defineConfig({
     host: '127.0.0.1',
     strictPort: true,
     proxy: {
-      '/api': 'http://127.0.0.1:8080',
+      '/api': process.env.SOLEDIFY_API_ORIGIN ?? 'http://127.0.0.1:8080',
     },
   },
 });

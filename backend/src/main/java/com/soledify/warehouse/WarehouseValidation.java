@@ -10,7 +10,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-@RestControllerAdvice(assignableTypes = WarehouseController.class)
+@RestControllerAdvice(assignableTypes = {WarehouseController.class, TransferController.class})
 @Order(Ordered.HIGHEST_PRECEDENCE)
 class WarehouseValidation {
     @ExceptionHandler(MethodArgumentNotValidException.class)

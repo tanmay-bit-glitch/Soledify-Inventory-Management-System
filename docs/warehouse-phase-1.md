@@ -15,7 +15,7 @@
 | Member 1 · Catalogue and inventory | The `WarehouseInventory` interface returns paged inventory positions, movements, and scoped summary metrics. The development implementation reads the starter catalogue for metadata and Member 3 fixture tables for balances and movements. Replace that implementation with Member 1's read service when deployed together. Member 1 owns stock changes. |
 | Member 1 · Audit and dashboard | Phase 1 records warehouse and location changes in the same transaction as the mutation. Publish these activity records to the shared audit service once its contract is available. The dashboard may read the scoped warehouse summary endpoint. |
 | Member 2 · Procurement | Confirmed inbound quantities can come from shared purchase-order line receipts or the inventory projection once the contract is available. Procurement records stay with Member 2. |
-| Member 3 · Transfers | Phase 2 supplies pending-transfer counts and transfer-driven stock projections. A null pending-transfer count means the source is unavailable. |
+| Member 3 · Transfers | [Phase 2](warehouse-phase-2.md) supplies pending-transfer counts and transfer-driven stock projections. |
 
 The JWT subjects in `sub` identify actors. The expected `permissions` array contains `warehouse.read` or `warehouse.manage`. The `warehouse_ids` array contains numeric warehouse IDs. `warehouse.all` grants access across warehouses and, with `warehouse.manage`, allows creation. The production configuration requires an issuer and validates the audience and token lifetime. The local signing key and token script are for the development profile.
 

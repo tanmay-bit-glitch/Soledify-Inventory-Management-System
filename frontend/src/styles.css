@@ -153,6 +153,13 @@ progress::-moz-progress-bar { background: #4d6f97; }
 .location-form { margin: 0 16px 14px; padding: 12px; border: 1px solid var(--line); border-radius: 5px; background: #f7f9fc; }
 .location-form .actions { justify-content: flex-end; margin-top: 12px; }
 .location-form .feedback { margin-bottom: 10px; }
+.transfer-form { max-width: 100%; }
+.transfer-actions, .transfer-action-form { margin-top: 14px; }
+.transfer-action-form > .actions { margin-top: 12px; }
+.transfer-action-form .field { max-width: 450px; }
+.transfer-action-form input[type=number], .transfer-form td input[type=number] { width: 8rem; }
+.transfer-receipt { padding: 10px 16px; border-top: 1px solid var(--line); }
+.transfer-receipt summary { cursor: pointer; }
 .sign-in { width: min(100% - 32px, 410px); min-height: 100svh; display: grid; align-content: center; margin: auto; }
 .sign-in-panel { padding: 25px; border-top: 3px solid var(--navy); }
 .sign-in h1 { margin-top: 24px; font-size: 1.55rem; }
@@ -167,6 +174,7 @@ progress::-moz-progress-bar { background: #4d6f97; }
 @media (max-width: 740px) {
   .layout { display: block; }
   .sidebar { padding: 5px 14px; }
+  .sidebar nav { display: flex; flex-wrap: wrap; gap: 5px; }
   .sidebar nav a { width: fit-content; min-height: 38px; }
   .topbar { flex-wrap: wrap; min-height: 54px; padding: 7px 14px; gap: 8px; }
   .topbar-end { gap: 8px; }

@@ -1,10 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowRight, Box, LogOut, Warehouse as WarehouseIcon } from 'lucide-react';
+import { ArrowRight, Box, LogOut, Repeat2, Warehouse as WarehouseIcon } from 'lucide-react';
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes } from 'react-router-dom';
 import WarehouseOverview from './warehouse/Overview';
 import WarehouseDetails from './warehouse/Details';
 import WarehouseForm, { EditWarehouse } from './warehouse/WarehouseForm';
+import TransferList from './transfers/TransferList';
+import TransferForm from './transfers/TransferForm';
+import TransferDetails from './transfers/TransferDetails';
 import { AccessContext, type Overview, request, useResource, warehouseApi } from './warehouse/api';
 import { Feedback, Loading } from './warehouse/ui';
 import './styles.css';
@@ -31,6 +34,7 @@ function App() {
     <div className="layout">
       <aside className="sidebar"><nav aria-label="Main navigation">
         <NavLink to="/warehouses"><WarehouseIcon size={18} aria-hidden="true" />Warehouses</NavLink>
+        <NavLink to="/transfers"><Repeat2 size={18} aria-hidden="true" />Transfers</NavLink>
       </nav></aside>
       <main id="content" className="content" tabIndex={-1}>
         <Routes>
@@ -40,6 +44,9 @@ function App() {
             : <Feedback error={new Error('Your account cannot create warehouses.')} />} />
           <Route path="/warehouses/:id" element={<WarehouseDetails canManage={session.overview.canManage} />} />
           <Route path="/warehouses/:id/edit" element={<EditWarehouse canManage={session.overview.canManage} />} />
+          <Route path="/transfers" element={<TransferList />} />
+          <Route path="/transfers/new" element={<TransferForm />} />
+          <Route path="/transfers/:id" element={<TransferDetails />} />
           <Route path="*" element={<><h1>Page not found</h1><Link className="cell-link" to="/warehouses">Go to warehouse overview</Link></>} />
         </Routes>
       </main>

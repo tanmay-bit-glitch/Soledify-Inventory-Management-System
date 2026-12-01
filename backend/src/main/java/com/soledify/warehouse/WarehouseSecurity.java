@@ -58,6 +58,8 @@ class WarehouseSecurity {
                         .requestMatchers("/api/health", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/warehouses", "/api/warehouses/**")
                             .hasAnyAuthority("warehouse.read", "warehouse.manage")
+                        .requestMatchers("/api/transfers", "/api/transfers/**")
+                            .hasAnyAuthority("warehouse.read", "warehouse.manage")
                         .requestMatchers("/api/warehouses", "/api/warehouses/**").hasAuthority("warehouse.manage")
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors
