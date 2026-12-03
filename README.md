@@ -59,15 +59,7 @@ npm run build
 With the local dev API and frontend running, run the API integration suite and the browser suite against a disposable database. The tests create and update test records.
 
 ```sh
-python3 scripts/test_warehouse_api.py
-python3 scripts/test_transfer_api.py
-python3 scripts/test_project_api.py
-python3 scripts/test_bom_api.py
-python3 scripts/test_reservation_api.py
-python3 scripts/test_dispatch_api.py
-python3 scripts/test_readiness_api.py
-python3 scripts/test_recommendation_api.py
-python3 scripts/test_insights_api.py
+python3 -m unittest discover -s scripts -p 'test_*_api.py' -v
 export WAREHOUSE_E2E_MANAGER_TOKEN="$(python3 scripts/warehouse_token.py)"
 export WAREHOUSE_E2E_READER_TOKEN="$(python3 scripts/warehouse_token.py --read-only)"
 export SOLEDIFY_E2E_PROJECT_TOKEN="$(python3 scripts/warehouse_token.py --projects-only)"
@@ -111,3 +103,7 @@ Open **Recommendations** from a BOM or readiness line. The [Phase 8 matching and
 ## Phase 9 · Forecasting and insights
 
 Open **Insights** to review demand forecasts, restock suggestions, and project material risk. The [Phase 9 notes](docs/insights-phase-9.md) explain inputs, uncertainty, scopes, and the APIs.
+
+## Phase 10 · Integration testing
+
+The [Phase 10 test notes](docs/integration-phase-10.md) cover the isolated stack runner, the database upgrade and rollback checks, and the remaining shared-service tests.

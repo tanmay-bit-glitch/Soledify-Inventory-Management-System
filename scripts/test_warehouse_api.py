@@ -138,7 +138,7 @@ class WarehouseApi(unittest.TestCase):
         rows = list(csv.DictReader(io.StringIO(content)))
         self.assertEqual([row["SKU"] for row in rows], ["DEMO-PV550"])
         self.assertEqual(call("GET", path + "?size=1&page=1", self.reader)[1]["page"], 1)
-        movements = call("GET", f"{BASE}/{self.pune}/movements?search=DISPATCH", self.reader)[1]["items"]
+        movements = call("GET", f"{BASE}/{self.pune}/movements?search=DEMO-DSP-", self.reader)[1]["items"]
         self.assertTrue(all(row["quantity"] < 0 for row in movements))
         self.assertEqual(len(movements), 4)
         scope = signed(["warehouse.read"], [self.pune])

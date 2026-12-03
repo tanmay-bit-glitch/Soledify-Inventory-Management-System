@@ -125,12 +125,14 @@ class TransferApi(unittest.TestCase):
         self.assertEqual(call("GET", path, scoped)[0], 404)
         self.assertEqual(call("GET", BASE, scoped)[1]["total"], 0)
         self.assertEqual(call("GET", BASE + "?search=TR-" + path.rsplit("/", 1)[1], self.manager)[1]["total"], 1)
+        before = call("GET", "/api/warehouses/overview", self.manager)[1]["stock"]["pendingTransfers"]
         self.assert_action(path, "submit", "PENDING_APPROVAL")
         overview = call("GET", "/api/warehouses/overview", self.manager)[1]
-        self.assertEqual(overview["stock"]["pendingTransfers"], 1)
+        self.assertEqual(overview["stock"]["pendingTransfers"], before + 1)
         self.assertEqual(self.action(path, "approve", bearer=self.read_only)[0], 403)
         self.assertEqual(self.action(path, "reject")[0], 400)
         self.assert_action(path, "reject", "REJECTED", {"detail": "Request replaced"})
+        self.assertEqual(call("GET", "/api/warehouses/overview", self.manager)[1]["stock"]["pendingTransfers"], before)
 
     def test_04_failed_multiline_approval_rolls_back_earlier_reservations(self):
         first, last = sorted([self.stock(self.source), self.stock(self.source, "DEMO-INV10")],
