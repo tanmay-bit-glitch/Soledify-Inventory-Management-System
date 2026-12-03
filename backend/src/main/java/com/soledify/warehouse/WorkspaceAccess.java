@@ -1,5 +1,6 @@
 package com.soledify.warehouse;
 
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
@@ -7,6 +8,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@SecurityRequirement(name = "warehouseBearer")
 class WorkspaceAccess {
     private final boolean development;
     WorkspaceAccess(Environment environment) {

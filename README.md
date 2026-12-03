@@ -1,10 +1,10 @@
-# Soledify Systems · Warehouse Management
+# Soledify Systems · Warehouse and Solar Project Operations
 
-The Member 3 workspace covers solar warehouse management and cross-warehouse stock transfers. It includes site and capacity records, zones/racks/bins, inventory reporting, and the transfer workflow from draft through receipt. The stack is React, Vite and Tailwind with Spring Boot, JDBC, Flyway and MySQL. The frontend uses TypeScript.
+The Member 3 workspace manages solar stock from warehouse receipt through project dispatch. It covers warehouse locations, stock transfers, projects, bills of materials, reservations, allocation, readiness, engineering review for alternatives, and demand forecasting. The frontend uses React, TypeScript, Vite and Tailwind. The API uses Spring Boot, JDBC, Flyway and MySQL.
 
 ## Run locally
 
-Install Java 21, Maven 3.6.3 or later, Node.js 22.13 or later, Python 3, and Docker with Compose. The examples below use a Bash-compatible shell and start from the project root unless shown otherwise.
+Install Java 21, Maven 3.6.3 or later, Node.js 22.13 or later, Python 3, OpenSSL, and Docker with Compose. Start each block from the project root unless shown otherwise.
 
 1. Copy the development settings. Generate a local signing key and put it in `.env` as `WAREHOUSE_DEV_SIGNING_KEY`. Leave `JWT_ISSUER` empty for the local token script.
 
@@ -34,13 +34,28 @@ Install Java 21, Maven 3.6.3 or later, Node.js 22.13 or later, Python 3, and Doc
    npm run dev
    ```
 
-5. In a terminal at the project root, create a one-hour development access token and paste it into the [warehouse access page](http://127.0.0.1:5173). To test permission-denied states, use `--read-only` or restrict the token with `--warehouse-id ID`.
+5. In a terminal at the project root, create a one-hour development access token and paste it into the [workspace access page](http://127.0.0.1:5173). Generate a fresh token if it expires.
 
    ```sh
    python3 scripts/warehouse_token.py
    ```
 
+Open the workspace through Vite at the URL above. Opening `frontend/index.html` as a local file bypasses the build and API proxy and can display a blank page.
+
+## Handoff
+
+| Guide | Contents |
+| --- | --- |
+| [Member 3 handoff](docs/member-3-handoff.md) | Demo walkthrough, environment settings, verification and shared-service dependencies |
+| [Architecture](docs/architecture.md) | Database relationships, transfer and project material flows, and transaction boundaries |
+| [API guide](docs/api.md) | Route index, access scopes, retry behavior and request examples |
+| [Integration testing](docs/integration-phase-10.md) | Isolated stack runner, database upgrade and rollback scenarios |
+
+Browse the running API using [Swagger UI](http://127.0.0.1:8080/swagger-ui.html) or the [generated OpenAPI document](http://127.0.0.1:8080/v3/api-docs).
+
 ## Verify
+
+Run the [isolated stack check](docs/integration-phase-10.md#run-the-full-check) to test both apps on disposable MySQL databases, including the migration upgrade and injected dispatch failure.
 
 Run the backend unit tests and the frontend checks from their respective directories.
 
@@ -67,43 +82,3 @@ cd frontend
 npx playwright install chromium
 npm run test:e2e
 ```
-
-## API and integration
-
-Use the [OpenAPI document](http://127.0.0.1:8080/v3/api-docs) or [Swagger UI](http://127.0.0.1:8080/swagger-ui.html). Swagger's authorization dialog accepts the same bearer token.
-
-See the [Phase 1 implementation and integration notes](docs/warehouse-phase-1.md) for the REST endpoint list, authentication claims, warehouse calculations, schema, and dependencies on shared services.
-
-See the [Phase 2 transfer workflow](docs/warehouse-phase-2.md) for permissions, stock rules, receipt retry behavior, and integration details.
-
-## Phase 3 · Projects
-
-Open **Projects** to create solar project records, assign a manager, link a customer, and track capacity, dates, status and activity. The [Phase 3 integration notes](docs/project-phase-3.md) cover API routes, permissions, and the customer directory.
-
-## Phase 4 · Bills of materials
-
-Open **Bill of materials** from a project. The [Phase 4 BOM notes](docs/bom-phase-4.md) cover CSV import and export, stock views, revisions, and the API.
-
-## Phase 5 · Stock reservations
-
-Open **Stock reservations** from a project or BOM item. The [Phase 5 reservation notes](docs/reservation-phase-5.md) cover scope, expiry, inventory updates and the API.
-
-## Phase 6 · Material allocation and dispatch
-
-Open **Material allocations** to prepare stock and record shipments. Open **Dispatches** for the history and shipped items. The [Phase 6 allocation and dispatch notes](docs/dispatch-phase-6.md) cover the workflow, inventory updates and the API.
-
-## Phase 7 · Material readiness
-
-Open **Material readiness** from a project to review weighted coverage, shortages, delay risks, and supply options. The [Phase 7 notes](docs/readiness-phase-7.md) document the calculations and API.
-
-## Phase 8 · Product recommendations
-
-Open **Recommendations** from a BOM or readiness line. The [Phase 8 matching and review notes](docs/recommendations-phase-8.md) cover technical checks, stock and price ranking, and engineering approval.
-
-## Phase 9 · Forecasting and insights
-
-Open **Insights** to review demand forecasts, restock suggestions, and project material risk. The [Phase 9 notes](docs/insights-phase-9.md) explain inputs, uncertainty, scopes, and the APIs.
-
-## Phase 10 · Integration testing
-
-The [Phase 10 test notes](docs/integration-phase-10.md) cover the isolated stack runner, the database upgrade and rollback checks, and the remaining shared-service tests.

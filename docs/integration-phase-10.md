@@ -35,4 +35,4 @@ Existing module suites cover warehouse CRUD, stock arithmetic, concurrent reserv
 | Customers, suppliers, purchasing and sales | Development customer choices, default lead times, outbound ledger inputs and explicit unavailable delivery dates | Verify Member 2's live customer, supplier, purchase-order and sales endpoints and mappings. |
 | Forecasting | Deterministic estimates, sparse-history behavior and scoped risk reporting | External model failure testing applies if an external model service is connected. |
 
-**Phase 11** packages final documentation and handoff materials.
+The [Phase 11 handoff](member-3-handoff.md) contains the demo walkthrough and acceptance checks for shared services.

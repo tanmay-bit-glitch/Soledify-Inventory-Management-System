@@ -150,6 +150,7 @@ class WarehouseApi(unittest.TestCase):
         status, document, _ = call("GET", "/v3/api-docs")
         self.assertEqual(status, 200, document)
         self.assertIn(BASE + "/{id}/inventory/export", document["paths"])
+        self.assertIn({"warehouseBearer": []}, document["paths"]["/api/workspace"]["get"]["security"])
         self.assertEqual(document["components"]["securitySchemes"]["warehouseBearer"]["scheme"], "bearer")
 
 
