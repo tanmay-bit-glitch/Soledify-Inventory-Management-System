@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowRight, Box, LogOut, Repeat2, Warehouse as WarehouseIcon } from 'lucide-react';
+import { ArrowRight, BriefcaseBusiness, Box, LogOut, Repeat2, Warehouse as WarehouseIcon } from 'lucide-react';
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes } from 'react-router-dom';
 import WarehouseOverview from './warehouse/Overview';
 import WarehouseDetails from './warehouse/Details';
@@ -10,7 +10,10 @@ import TransferForm from './transfers/TransferForm';
 import TransferDetails from './transfers/TransferDetails';
 import { AccessContext, type Overview, request, useResource, warehouseApi } from './warehouse/api';
 import { Feedback, Loading } from './warehouse/ui';
+import { ProjectDirectory, ProjectRoute } from './projects/Projects';
 import './styles.css';
+
+type Session = { warehouses: boolean; projects: boolean; canCreate: boolean; canManage: boolean; developmentData: boolean };
 
 const overviewPath = warehouseApi + '/overview';
 
@@ -20,25 +23,27 @@ function Brand() {
 }
 
 function App() {
-  const [session, setSession] = useState<{ token: string; overview: Overview }>();
+  const [session, setSession] = useState<{ token: string; overview: Session }>();
   if (!session) return <SignIn onSignIn={(token, overview) => setSession({ token, overview })} />;
 
+  const home = session.overview.warehouses ? '/warehouses' : '/projects';
   return <AccessContext.Provider value={session.token}>
     <a className="skip-link" href="#content">Skip to main content</a>
     <header className="topbar">
-      <Link to="/warehouses" aria-label="Soledify Systems warehouse overview"><Brand /></Link>
+      <Link to={home} aria-label="Soledify Systems workspace"><Brand /></Link>
       <div className="topbar-end">{session.overview.developmentData && <span className="sample-label">Development data</span>}
         <button className="button sign-out" type="button" onClick={() => setSession(undefined)}><LogOut size={16} aria-hidden="true" />Sign out</button>
       </div>
     </header>
     <div className="layout">
       <aside className="sidebar"><nav aria-label="Main navigation">
-        <NavLink to="/warehouses"><WarehouseIcon size={18} aria-hidden="true" />Warehouses</NavLink>
-        <NavLink to="/transfers"><Repeat2 size={18} aria-hidden="true" />Transfers</NavLink>
+        {session.overview.warehouses && <NavLink to="/warehouses"><WarehouseIcon size={18} aria-hidden="true" />Warehouses</NavLink>}
+        {session.overview.warehouses && <NavLink to="/transfers"><Repeat2 size={18} aria-hidden="true" />Transfers</NavLink>}
+        {session.overview.projects && <NavLink to="/projects"><BriefcaseBusiness size={18} aria-hidden="true" />Projects</NavLink>}
       </nav></aside>
       <main id="content" className="content" tabIndex={-1}>
         <Routes>
-          <Route path="/" element={<Navigate to="/warehouses" replace />} />
+          <Route path="/" element={<Navigate to={home} replace />} />
           <Route path="/warehouses" element={<Directory />} />
           <Route path="/warehouses/new" element={session.overview.canCreate ? <WarehouseForm />
             : <Feedback error={new Error('Your account cannot create warehouses.')} />} />
@@ -47,6 +52,10 @@ function App() {
           <Route path="/transfers" element={<TransferList />} />
           <Route path="/transfers/new" element={<TransferForm />} />
           <Route path="/transfers/:id" element={<TransferDetails />} />
+          <Route path="/projects" element={<ProjectDirectory />} />
+          <Route path="/projects/new" element={<ProjectRoute key="create" mode="create" />} />
+          <Route path="/projects/:id" element={<ProjectRoute key="detail" mode="detail" />} />
+          <Route path="/projects/:id/edit" element={<ProjectRoute key="edit" mode="edit" />} />
           <Route path="*" element={<><h1>Page not found</h1><Link className="cell-link" to="/warehouses">Go to warehouse overview</Link></>} />
         </Routes>
       </main>
@@ -61,7 +70,7 @@ function Directory() {
   return <WarehouseOverview overview={overview.value} />;
 }
 
-function SignIn({ onSignIn }: { onSignIn: (token: string, overview: Overview) => void }) {
+function SignIn({ onSignIn }: { onSignIn: (token: string, overview: Session) => void }) {
   const [error, setError] = useState<Error>();
   const [loading, setLoading] = useState(false);
 
@@ -72,7 +81,7 @@ function SignIn({ onSignIn }: { onSignIn: (token: string, overview: Overview) =>
     setLoading(true);
     setError(undefined);
     try {
-      const overview = await request<Overview>(overviewPath, token);
+      const overview = await request<Session>('/api/workspace', token);
       onSignIn(token, overview);
     } catch (failure) {
       setError(failure as Error);
@@ -84,8 +93,8 @@ function SignIn({ onSignIn }: { onSignIn: (token: string, overview: Overview) =>
   return <main className="sign-in">
     <section className="panel sign-in-panel" aria-labelledby="access-title">
       <Brand />
-      <h1 id="access-title">Warehouse access</h1>
-      <p>Enter your warehouse access token to open the inventory workspace.</p>
+      <h1 id="access-title">Workspace access</h1>
+      <p>Enter your access token to open the inventory workspace.</p>
       <form onSubmit={signIn}>
         <label className="field"><span>Access token</span>
           <input type="password" name="accessToken" required autoComplete="off" spellCheck={false} />

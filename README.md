@@ -61,8 +61,10 @@ With the local dev API and frontend running, run the API integration suite and t
 ```sh
 python3 scripts/test_warehouse_api.py
 python3 scripts/test_transfer_api.py
+python3 scripts/test_project_api.py
 export WAREHOUSE_E2E_MANAGER_TOKEN="$(python3 scripts/warehouse_token.py)"
 export WAREHOUSE_E2E_READER_TOKEN="$(python3 scripts/warehouse_token.py --read-only)"
+export SOLEDIFY_E2E_PROJECT_TOKEN="$(python3 scripts/warehouse_token.py --projects-only)"
 cd frontend
 npx playwright install chromium
 npm run test:e2e
@@ -75,3 +77,7 @@ Use the [OpenAPI document](http://127.0.0.1:8080/v3/api-docs) or [Swagger UI](ht
 See the [Phase 1 implementation and integration notes](docs/warehouse-phase-1.md) for the REST endpoint list, authentication claims, warehouse calculations, schema, and dependencies on shared services.
 
 See the [Phase 2 transfer workflow](docs/warehouse-phase-2.md) for permissions, stock rules, receipt retry behavior, and integration details.
+
+## Phase 3 · Projects
+
+Open **Projects** to create solar project records, assign a manager, link a customer, and track capacity, dates, status and activity. The [Phase 3 integration notes](docs/project-phase-3.md) cover API routes, permissions, and the customer directory.

@@ -21,7 +21,7 @@ def settings():
     return values | os.environ
 
 
-def token(key, *, subject, audience, permissions, warehouse_ids=(), expires_in=3600):
+def token(key, *, subject, audience, permissions, warehouse_ids=(), project_ids=(), expires_in=3600):
     def encode(value):
         return base64.urlsafe_b64encode(value).decode().rstrip("=")
 
@@ -35,6 +35,7 @@ def token(key, *, subject, audience, permissions, warehouse_ids=(), expires_in=3
         "exp": now + expires_in,
         "permissions": permissions,
         "warehouse_ids": warehouse_ids,
+        "project_ids": project_ids,
     }, separators=(",", ":")).encode())
     message = f"{header}.{claims}"
     signature = hmac.new(key.encode(), message.encode(), hashlib.sha256).digest()
@@ -46,15 +47,24 @@ if __name__ == "__main__":
     parser.add_argument("--subject", default="dev-warehouse-manager")
     parser.add_argument("--read-only", action="store_true")
     parser.add_argument("--warehouse-id", type=int, action="append", default=[])
+    parser.add_argument("--project-id", type=int, action="append", default=[])
+    parser.add_argument("--projects-only", action="store_true")
     args = parser.parse_args()
     config = settings()
     signing_key = config.get("WAREHOUSE_DEV_SIGNING_KEY", "")
     if len(signing_key.encode()) < 32:
         parser.error("Set WAREHOUSE_DEV_SIGNING_KEY to at least 32 bytes in .env or the environment.")
     granted = ["warehouse.read"] if args.read_only else ["warehouse.read", "warehouse.manage"]
-    if not args.warehouse_id:
+    granted.append("project.read")
+    if not args.read_only:
+        granted.append("project.manage")
+    if not args.project_id and not args.warehouse_id:
+        granted.append("project.all")
+    if not args.warehouse_id and not args.project_id:
         granted.append("warehouse.all")
     if not args.read_only:
         granted.extend(["transfer.create", "transfer.approve", "transfer.dispatch", "transfer.receive"])
+    if args.projects_only:
+        granted = [permission for permission in granted if permission.startswith("project.")]
     print(token(signing_key, subject=args.subject, audience=config.get("JWT_AUDIENCE", "soledify-warehouse"),
-                permissions=granted, warehouse_ids=args.warehouse_id))
+                permissions=granted, warehouse_ids=args.warehouse_id, project_ids=args.project_id))
