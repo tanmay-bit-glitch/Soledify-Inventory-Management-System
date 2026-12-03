@@ -28,4 +28,4 @@ erDiagram
     projects ||--o{ project_activity : records
 ```
 
-The next phase adds bills of materials. BOM, allocation, dispatch and readiness reporting depend on their corresponding material workflows. The project API prevents manually assigning Material Ready before those checks exist.
+The [Phase 7 readiness report](readiness-phase-7.md) uses the BOM, reservations and dispatches to validate Material Ready status.

@@ -9,7 +9,7 @@ type Material = {
 type Site = { id: number; code: string; name: string };
 type Options = { canEdit: boolean; canTransfer: boolean; warehouses: Site[] };
 type Line = Material & {
-  id: number; requiredQuantity: number; reservedQuantity: number; dispatchedQuantity: number; shortage: number;
+  id: number; requiredQuantity: number; reservedQuantity: number; dispatchedQuantity: number; shortage: number; readinessWeight: number;
   preferredWarehouseId: number | null; requiredBy: string; critical: boolean; remarks: string | null; version: number;
 };
 type Revision = { id: number; sku: string; action: string; actor: string; before: Line | null; after: Line | null; occurredAt: string };
@@ -169,7 +169,7 @@ function BomPage({ projectId }: { projectId: string }) {
             <td>{timestamp(entry.occurredAt)}</td><td>{entry.sku}</td><td>{entry.action}</td><td>{entry.actor}</td>
             <td><details><summary>View revision</summary>
               {([['Before', entry.before], ['After', entry.after]] as const).map(([label, value]) => value && <div key={label}>
-                <strong>{label}</strong><small>{quantity(value.requiredQuantity)} {value.unit} · {value.requiredBy} · {value.critical ? 'Critical' : 'Standard'}</small>
+                <strong>{label}</strong><small>{quantity(value.requiredQuantity)} {value.unit} · {value.requiredBy} · {value.critical ? 'Critical' : 'Standard'} · Weight {quantity(value.readinessWeight ?? 1)}</small>
                 <small>{nameFor(value.preferredWarehouseId)}{value.remarks && ' · ' + value.remarks}</small>
               </div>)}
             </details></td>
@@ -237,7 +237,7 @@ function BomEditor({ base, line, sites, deadline, onCancel, onSave }: {
         body: JSON.stringify({
           variantId: material.variantId, required: String(data.get('required')),
           preferredWarehouseId: Number(data.get('preferredWarehouseId')) || null,
-          requiredBy: data.get('requiredBy'), critical: data.has('critical'), remarks: data.get('remarks'), version: line?.version,
+          requiredBy: data.get('requiredBy'), readinessWeight: String(data.get('readinessWeight')), critical: data.has('critical'), remarks: data.get('remarks'), version: line?.version,
         }),
       });
       onSave();
@@ -274,6 +274,8 @@ function BomEditor({ base, line, sites, deadline, onCancel, onSave }: {
             <option value={line.preferredWarehouseId}>Current warehouse</option>}
           {sites.map((site) => <option key={site.id} value={site.id}>{site.code} · {site.name}</option>)}
         </select></label>
+        <label className="field"><span>Readiness weight</span><input name="readinessWeight" type="number"
+          required step="0.001" min="0.001" max="99999.999" defaultValue={line?.readinessWeight ?? 1} /></label>
         <label className="checkbox"><input type="checkbox" name="critical" defaultChecked={line?.critical} />Critical material</label>
         <label className="field full"><span>Remarks</span><input name="remarks" maxLength={500} defaultValue={line?.remarks ?? ''} /></label>
       </div>

@@ -48,20 +48,21 @@ public class BomController {
             """;
     private static final String LINES = "SELECT b.id,b.required_quantity,b.reserved_quantity,b.dispatched_quantity,"
             + " b.required_quantity-b.reserved_quantity-b.dispatched_quantity AS shortage,"
-            + " b.preferred_warehouse_id,b.required_by,b.critical,b.remarks,b.version," + MATERIAL
+            + " b.preferred_warehouse_id,b.required_by,b.critical,b.remarks,b.version,b.readiness_weight," + MATERIAL
             + CATALOG + " JOIN project_bom b ON b.variant_id=v.id WHERE b.project_id=:project";
     private static final String LINE_ORDER = " ORDER BY b.critical DESC,b.required_by,b.id";
     private static final MediaType CSV = MediaType.parseMediaType("text/csv;charset=UTF-8");
 
     record Input(@Positive long variantId, @NotNull @Positive @Digits(integer=13,fraction=3) BigDecimal required,
             @Positive Long preferredWarehouseId, @NotNull LocalDate requiredBy, boolean critical,
-            @Size(max=500) String remarks, @PositiveOrZero Long version) {}
+            @Size(max=500) String remarks, @PositiveOrZero Long version,
+            @Positive @Digits(integer=5,fraction=3) BigDecimal readinessWeight) {}
     record Material(long variantId, long productId, String sku, String material, String category,
             String unit, String specifications) {}
     record Line(long id, long variantId, long productId, String sku, String material, String category,
             String unit, String specifications, BigDecimal requiredQuantity, BigDecimal reservedQuantity,
             BigDecimal dispatchedQuantity, BigDecimal shortage, Long preferredWarehouseId, LocalDate requiredBy,
-            boolean critical, String remarks, long version) {}
+            boolean critical, String remarks, long version, BigDecimal readinessWeight) {}
     record Revision(long id, String sku, String action, String actor, JsonNode before, JsonNode after, Instant occurredAt) {}
     record Options(boolean canEdit, boolean canTransfer, List<ProjectStock.Site> warehouses) {}
     record Stock(List<ProjectStock.Availability> warehouses, List<Material> alternatives) {}
@@ -72,13 +73,16 @@ public class BomController {
     private final JdbcClient db;
     private final ObjectMapper json;
     private final Validator validator;
+    private final ReadinessService readiness;
 
-    BomController(ProjectController projects, ProjectStock stock, JdbcClient db, ObjectMapper json, Validator validator) {
+    BomController(ProjectController projects, ProjectStock stock, JdbcClient db, ObjectMapper json, Validator validator,
+            ReadinessService readiness) {
         this.projects = projects;
         this.stock = stock;
         this.db = db;
         this.json = json;
         this.validator = validator;
+        this.readiness = readiness;
     }
 
     @GetMapping("/options")
@@ -149,6 +153,7 @@ public class BomController {
     ResponseEntity<Line> create(JwtAuthenticationToken auth, @PathVariable @Positive long projectId, @Valid @RequestBody Input input) {
         checkWrite(auth,projectId);
         var line = insert(auth,projectId,input,stock.sites(auth));
+        readiness.refreshProjectStatus(projectId);
         return ResponseEntity.created(URI.create("/api/projects/" + projectId + "/bom/" + line.id())).body(line);
     }
 
@@ -171,12 +176,13 @@ public class BomController {
         }
         db.sql("""
                 UPDATE project_bom SET required_quantity=:required,preferred_warehouse_id=:warehouse,
-                    required_by=:date,critical=:critical,remarks=:remarks,version=version+1
+                    required_by=:date,critical=:critical,remarks=:remarks,readiness_weight=:weight,version=version+1
                 WHERE id=:line AND project_id=:project
                 """).params(parameters(input,material(input.variantId()),stock.sites(auth),before))
                 .param("line",lineId).param("project",projectId).update();
         Line after = find(projectId,lineId);
         revise(projectId,auth.getName(),"UPDATE",before,after);
+        readiness.refreshProjectStatus(projectId);
         return after;
     }
 
@@ -194,6 +200,7 @@ public class BomController {
         db.sql("DELETE FROM project_bom WHERE id=:line AND project_id=:project")
                 .param("line",lineId).param("project",projectId).update();
         revise(projectId,auth.getName(),"REMOVE",before,null);
+        readiness.refreshProjectStatus(projectId);
     }
 
     @PostMapping(value="/import", consumes="text/csv")
@@ -210,6 +217,7 @@ public class BomController {
                 throw new ResponseStatusException(error.getStatusCode(),"CSV row " + (i+2) + ". " + error.getReason(),error);
             }
         }
+        readiness.refreshProjectStatus(projectId);
         return new Imported(rows.size());
     }
 
@@ -243,8 +251,8 @@ public class BomController {
         var key = new GeneratedKeyHolder();
         try {
             db.sql("""
-                    INSERT INTO project_bom (project_id,variant_id,required_quantity,preferred_warehouse_id,required_by,critical,remarks)
-                    VALUES (:project,:variant,:required,:warehouse,:date,:critical,:remarks)
+                    INSERT INTO project_bom (project_id,variant_id,required_quantity,preferred_warehouse_id,required_by,critical,remarks,readiness_weight)
+                    VALUES (:project,:variant,:required,:warehouse,:date,:critical,:remarks,:weight)
                     """).params(values).param("project",projectId).update(key,"id");
         } catch (DuplicateKeyException error) {
             throw conflict("This SKU already has a BOM item in the project.");
@@ -279,6 +287,8 @@ public class BomController {
         Map<String,Object> values = new HashMap<>();
         values.put("variant",input.variantId());
         values.put("required",input.required());
+        values.put("weight",input.readinessWeight() != null ? input.readinessWeight()
+                : existing == null ? BigDecimal.ONE : existing.readinessWeight());
         values.put("warehouse",site);
         values.put("date",input.requiredBy());
         values.put("critical",input.critical());
@@ -297,7 +307,7 @@ public class BomController {
         Input input;
         try {
             input = new Input(variant,new BigDecimal(fields.get(1).strip()),warehouse,
-                    LocalDate.parse(fields.get(3).strip()),Boolean.parseBoolean(critical),fields.get(5),null);
+                    LocalDate.parse(fields.get(3).strip()),Boolean.parseBoolean(critical),fields.get(5),null,null);
         } catch (NumberFormatException | DateTimeParseException error) {
             throw invalid("Use a numeric quantity and a required-by date in YYYY-MM-DD format.");
         }

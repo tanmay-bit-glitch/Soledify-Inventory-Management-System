@@ -37,13 +37,15 @@ class ReservationService {
     private final JdbcClient db;
     private final ProjectReservationInventory inventory;
     private final Duration defaultExpiry;
+    private final ReadinessService readiness;
 
-    ReservationService(JdbcClient db, ProjectReservationInventory inventory,
+    ReservationService(JdbcClient db, ProjectReservationInventory inventory, ReadinessService readiness,
             @Value("${soledify.reservations.default-expiry:PT24H}") Duration defaultExpiry) {
         if (defaultExpiry.isZero() || defaultExpiry.isNegative()) throw new IllegalArgumentException("Reservation expiry must be positive.");
         this.db = db;
         this.inventory = inventory;
         this.defaultExpiry = defaultExpiry;
+        this.readiness = readiness;
     }
 
     long defaultExpirySeconds() {
@@ -138,6 +140,7 @@ class ReservationService {
                     updated_at=UTC_TIMESTAMP(6),version=version+1 WHERE id=:id
                 """).param("quantity",input.quantity()).param("expiry",sqlTime(expiry)).param("id",id).update();
         event(id,"UPDATE",actor,current.quantity(),input.quantity(),current.expiresAt(),expiry);
+        readiness.refreshProjectStatus(project.id());
         var result = find(project.id(),id);
         remember(result,actor,key,signature);
         return result;
@@ -226,6 +229,7 @@ class ReservationService {
         db.sql("UPDATE stock_reservations SET status=:status,updated_at=UTC_TIMESTAMP(6),version=version+1 WHERE id=:id")
                 .param("status",state.name()).param("id",current.id()).update();
         event(current.id(),state.name(),actor,current.quantity(),BigDecimal.ZERO,current.expiresAt(),current.expiresAt());
+        readiness.refreshProjectStatus(current.projectId());
     }
 
     private Reservation find(long project, long id) {

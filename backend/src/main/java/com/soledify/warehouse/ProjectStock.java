@@ -10,7 +10,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ProjectStock {
     public record Site(long id, String code, String name) {}
-    public record Availability(long id, String code, String name, BigDecimal available) {}
+    public record Availability(long id, String code, String name, BigDecimal available, BigDecimal incoming) {}
     private final JdbcClient db;
 
     ProjectStock(JdbcClient db) {
@@ -26,12 +26,31 @@ public class ProjectStock {
     public List<Availability> availability(JwtAuthenticationToken auth, long variantId) {
         var scope = scope(auth);
         return db.sql("""
-                SELECT w.id,w.code,w.name,COALESCE(SUM(s.physical-s.unavailable-s.reserved),0) available
+                SELECT w.id,w.code,w.name,COALESCE(SUM(s.physical-s.unavailable-s.reserved),0) available, COALESCE(SUM(s.incoming),0) incoming
                 FROM warehouses w LEFT JOIN warehouse_inventory_positions s
                     ON s.warehouse_id=w.id AND s.variant_id=:variantId
                 WHERE w.active AND
                 """ + scope.condition("w.id") + " GROUP BY w.id,w.code,w.name ORDER BY available DESC,w.name,w.id")
                 .params(scope.parameters()).param("variantId",variantId).query(Availability.class).list();
+    }
+
+    public record PendingTransfer(long id, String source, String destination, String status, BigDecimal quantity) {}
+
+    public List<PendingTransfer> pendingTransfers(JwtAuthenticationToken auth, long variantId, Long destinationId) {
+        var scope = scope(auth);
+        return db.sql("""
+                SELECT t.id,src.name AS source,dst.name AS destination,t.status,
+                    SUM(i.quantity-i.received-i.damaged-i.missing) AS quantity
+                FROM stock_transfers t JOIN stock_transfer_items i ON i.transfer_id=t.id
+                JOIN warehouse_inventory_positions s ON s.id=i.source_position_id
+                JOIN warehouses src ON src.id=t.source_id JOIN warehouses dst ON dst.id=t.destination_id
+                WHERE s.variant_id=:variant AND (:destination IS NULL OR t.destination_id=:destination)
+                    AND t.status IN ('PENDING_APPROVAL','APPROVED','DISPATCHED','IN_TRANSIT')
+                    AND i.quantity>i.received+i.damaged+i.missing AND
+                """ + scope.condition("t.source_id") + " AND " + scope.condition("t.destination_id")
+                + " GROUP BY t.id,src.name,dst.name,t.status ORDER BY t.id DESC LIMIT 100")
+                .params(scope.parameters()).param("variant",variantId).param("destination",destinationId)
+                .query(PendingTransfer.class).list();
     }
 
     private WarehouseScope scope(JwtAuthenticationToken auth) {

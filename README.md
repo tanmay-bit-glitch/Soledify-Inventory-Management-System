@@ -65,6 +65,7 @@ python3 scripts/test_project_api.py
 python3 scripts/test_bom_api.py
 python3 scripts/test_reservation_api.py
 python3 scripts/test_dispatch_api.py
+python3 scripts/test_readiness_api.py
 export WAREHOUSE_E2E_MANAGER_TOKEN="$(python3 scripts/warehouse_token.py)"
 export WAREHOUSE_E2E_READER_TOKEN="$(python3 scripts/warehouse_token.py --read-only)"
 export SOLEDIFY_E2E_PROJECT_TOKEN="$(python3 scripts/warehouse_token.py --projects-only)"
@@ -96,3 +97,7 @@ Open **Stock reservations** from a project or BOM item. The [Phase 5 reservation
 ## Phase 6 · Material allocation and dispatch
 
 Open **Material allocations** to prepare stock and record shipments. Open **Dispatches** for the history and shipped items. The [Phase 6 allocation and dispatch notes](docs/dispatch-phase-6.md) cover the workflow, inventory updates and the API.
+
+## Phase 7 · Material readiness
+
+Open **Material readiness** from a project to review weighted coverage, shortages, delay risks, and supply options. The [Phase 7 notes](docs/readiness-phase-7.md) document the calculations and API.

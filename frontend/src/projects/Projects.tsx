@@ -14,7 +14,7 @@ type Project = {
   customerRef: string | null; customerName: string | null; capacity: number; capacityUnit: 'KW' | 'MW';
   startDate: string; deadline: string; status: Status;
 };
-type Overview = { total: number; active: number; completed: number; pendingAllocations: number; canManage: boolean; canCreate: boolean;
+type Overview = { total: number; active: number; completed: number; pendingAllocations: number; readiness: { ready: number; shortages: number; percent: number | null }; canManage: boolean; canCreate: boolean;
   upcoming: { id: number; name: string; deadline: string }[] };
 type Activity = { id: number; actor: string; detail: string; occurredAt: string };
 const capacityLabel = (unit: Project['capacityUnit']) => unit === 'KW' ? 'kW' : 'MW';
@@ -31,7 +31,10 @@ export function ProjectDirectory() {
     {overview.error && <Feedback error={overview.error} retry={overview.reload} />}
     {overview.value && <>
       <section className="metrics" aria-label="Project summary">
-        {[['Total projects', overview.value.total], ['Active projects', overview.value.active], ['Completed projects', overview.value.completed], ['Pending allocations', overview.value.pendingAllocations]]
+        {[['Total projects', overview.value.total], ['Active projects', overview.value.active], ['Completed projects', overview.value.completed], ['Pending allocations', overview.value.pendingAllocations],
+          ['Material-ready projects', overview.value.readiness.ready],
+          ['Projects with shortages', overview.value.readiness.shortages],
+          ['Average material readiness', overview.value.readiness.percent === null ? '—' : quantity(overview.value.readiness.percent) + '%']]
           .map(([label, value]) => <div className="metric" key={label}><h2 className="metric-label">{label}</h2><div className="metric-value">{value}</div></div>)}
       </section>
       <section className="panel"><div className="panel-header"><h2>Upcoming deadlines · 30 days</h2></div>
@@ -77,6 +80,7 @@ function ProjectDetail({ project: p, canManage }: { project: Project; canManage:
   ];
   return <><BackLink to="/projects">Projects</BackLink>
     <PageHeading title={p.name} description={p.code} action={<div className="actions">
+      <Link className="button" to={'/projects/' + p.id + '/readiness'}>Material readiness</Link>
       <Link className="button" to={'/projects/' + p.id + '/bom'}>Bill of materials</Link>
       <Link className="button" to={'/projects/' + p.id + '/reservations'}>Stock reservations</Link>
       <Link className="button" to={'/projects/' + p.id + '/allocations'}>Material allocations</Link>
@@ -102,6 +106,7 @@ const textFields = [
 
 function ProjectForm({ project }: { project?: Project }) {
   const customers = useResource<{id:string; name:string}[]>(base + '/customers');
+  const readiness = useResource<{summary: {status: string}}>(project ? base + '/' + project.id + '/readiness?size=1' : null);
   const token = useContext(AccessContext);
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
@@ -141,7 +146,7 @@ function ProjectForm({ project }: { project?: Project }) {
         <label className="field"><span>Start date</span><input required type="date" name="startDate" defaultValue={project?.startDate} /></label>
         <label className="field"><span>Deadline</span><input required type="date" name="deadline" defaultValue={project?.deadline} /></label>
         <label className="field"><span>Project status</span><select name="status" defaultValue={project?.status ?? 'PLANNING'}>
-          {Object.entries(statuses).filter(([key]) => key !== 'MATERIAL_READY' || project?.status === key)
+          {Object.entries(statuses).filter(([key]) => key !== 'MATERIAL_READY' || project?.status === key || readiness.value?.summary.status === 'READY')
             .map(([key,label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>
       </div></fieldset>

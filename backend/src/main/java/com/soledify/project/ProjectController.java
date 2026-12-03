@@ -40,19 +40,21 @@ public class ProjectController {
     record Page<T>(List<T> items, long total, int page, int size) {}
     record Activity(long id, String actor, String detail, java.time.Instant occurredAt) {}
     record Deadline(long id, String name, LocalDate deadline) {}
-    record Overview(long total, long active, long completed, long pendingAllocations, List<Deadline> upcoming, boolean canCreate, boolean canManage) {}
+    record Overview(long total, long active, long completed, long pendingAllocations, ReadinessService.Counts readiness, List<Deadline> upcoming, boolean canCreate, boolean canManage) {}
     private static final String OPEN = "status NOT IN ('COMPLETED','CANCELLED')";
     private final JdbcClient db;
     private final ProjectCustomers customers;
     private final ReservationService reservations;
     private final ProjectReservationInventory inventory;
+    private final ReadinessService readiness;
 
     ProjectController(JdbcClient db, ProjectCustomers customers, ReservationService reservations,
-            ProjectReservationInventory inventory) {
+            ProjectReservationInventory inventory, ReadinessService readiness) {
         this.db = db;
         this.customers = customers;
         this.reservations = reservations;
         this.inventory = inventory;
+        this.readiness = readiness;
     }
 
     private record Access(boolean global, boolean manage, String actor, List<Long> ids) {
@@ -89,9 +91,10 @@ public class ProjectController {
                     AND a.project_id IN (SELECT id FROM projects WHERE
                 """ + access.filter() + " AND " + OPEN + ")")
                 .params(access.params()).param("sites",sites).query(Long.class).single();
+        var materialCounts = readiness.counts(access.filter(),access.params());
         return db.sql("SELECT COUNT(*), COUNT(CASE WHEN " + OPEN + " THEN 1 END), COUNT(CASE WHEN status='COMPLETED' THEN 1 END)"
                 + " FROM projects WHERE " + access.filter()).params(access.params())
-                .query((r,i) -> new Overview(r.getLong(1), r.getLong(2), r.getLong(3), pending, deadlines,
+                .query((r,i) -> new Overview(r.getLong(1), r.getLong(2), r.getLong(3), pending, materialCounts, deadlines,
                         access.manage && access.global, access.manage)).single();
     }
 
@@ -186,8 +189,8 @@ public class ProjectController {
 
     private Map<String,Object> parameters(Input input, Project old) {
         if (input.deadline.isBefore(input.startDate)) throw invalid("The deadline must be on or after the start date.");
-        if (input.status == Status.MATERIAL_READY && (old == null || old.status != Status.MATERIAL_READY))
-            throw invalid("Material readiness requires verified BOM and reservation data.");
+        if (input.status == Status.MATERIAL_READY && (old == null || !readiness.isReady(old.id())))
+            throw invalid("Material Ready requires a BOM with every outstanding quantity reserved.");
         String ref = input.customerRef == null || input.customerRef.isBlank() ? null : input.customerRef.strip();
         String customerName = null;
         if (ref != null) {
