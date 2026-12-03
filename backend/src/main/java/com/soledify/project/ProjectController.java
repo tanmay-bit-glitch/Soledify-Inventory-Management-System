@@ -57,7 +57,7 @@ public class ProjectController {
         this.readiness = readiness;
     }
 
-    private record Access(boolean global, boolean manage, String actor, List<Long> ids) {
+    record Access(boolean global, boolean manage, String actor, List<Long> ids) {
         static Access from(JwtAuthenticationToken auth) {
             var authorities = auth.getAuthorities().stream().map(a -> a.getAuthority()).toList();
             Object claim = auth.getToken().getClaims().get("project_ids");

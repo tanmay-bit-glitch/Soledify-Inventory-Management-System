@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowRight, BriefcaseBusiness, Box, LogOut, Repeat2, Warehouse as WarehouseIcon } from 'lucide-react';
+import { ArrowRight, ChartNoAxesCombined, BriefcaseBusiness, Box, LogOut, Repeat2, Warehouse as WarehouseIcon } from 'lucide-react';
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes } from 'react-router-dom';
 import WarehouseOverview from './warehouse/Overview';
 import WarehouseDetails from './warehouse/Details';
@@ -12,6 +12,7 @@ import { AccessContext, type Overview, request, useResource, warehouseApi } from
 import { Feedback, Loading } from './warehouse/ui';
 import { ProjectAllocations, ProjectDispatches } from './projects/ProjectMaterials';
 import ProjectRecommendations from './projects/ProjectRecommendations';
+import Insights from './projects/Insights';
 import ProjectReadiness from './projects/ProjectReadiness';
 import ProjectReservations from './projects/ProjectReservations';
 import ProjectBom from './projects/ProjectBom';
@@ -44,6 +45,7 @@ function App() {
       <aside className="sidebar"><nav aria-label="Main navigation">
         {session.overview.warehouses && <NavLink to="/warehouses"><WarehouseIcon size={18} aria-hidden="true" />Warehouses</NavLink>}
         {session.overview.warehouses && <NavLink to="/transfers"><Repeat2 size={18} aria-hidden="true" />Transfers</NavLink>}
+        <NavLink to="/insights"><ChartNoAxesCombined size={18} aria-hidden="true" />Insights</NavLink>
         {session.overview.projects && <NavLink to="/projects"><BriefcaseBusiness size={18} aria-hidden="true" />Projects</NavLink>}
       </nav></aside>
       <main id="content" className="content" tabIndex={-1}>
@@ -57,6 +59,7 @@ function App() {
           <Route path="/transfers" element={<TransferList />} />
           <Route path="/transfers/new" element={<TransferForm />} />
           <Route path="/transfers/:id" element={<TransferDetails />} />
+          <Route path="/insights" element={<Insights />} />
           <Route path="/projects" element={<ProjectDirectory />} />
           <Route path="/projects/new" element={<ProjectRoute key="create" mode="create" />} />
           <Route path="/projects/:id" element={<ProjectRoute key="detail" mode="detail" />} />

@@ -67,6 +67,7 @@ python3 scripts/test_reservation_api.py
 python3 scripts/test_dispatch_api.py
 python3 scripts/test_readiness_api.py
 python3 scripts/test_recommendation_api.py
+python3 scripts/test_insights_api.py
 export WAREHOUSE_E2E_MANAGER_TOKEN="$(python3 scripts/warehouse_token.py)"
 export WAREHOUSE_E2E_READER_TOKEN="$(python3 scripts/warehouse_token.py --read-only)"
 export SOLEDIFY_E2E_PROJECT_TOKEN="$(python3 scripts/warehouse_token.py --projects-only)"
@@ -106,3 +107,7 @@ Open **Material readiness** from a project to review weighted coverage, shortage
 ## Phase 8 · Product recommendations
 
 Open **Recommendations** from a BOM or readiness line. The [Phase 8 matching and review notes](docs/recommendations-phase-8.md) cover technical checks, stock and price ranking, and engineering approval.
+
+## Phase 9 · Forecasting and insights
+
+Open **Insights** to review demand forecasts, restock suggestions, and project material risk. The [Phase 9 notes](docs/insights-phase-9.md) explain inputs, uncertainty, scopes, and the APIs.
