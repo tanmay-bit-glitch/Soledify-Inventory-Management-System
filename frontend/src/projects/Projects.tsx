@@ -76,7 +76,10 @@ function ProjectDetail({ project: p, canManage }: { project: Project; canManage:
     ['Start date', p.startDate], ['Deadline', p.deadline],
   ];
   return <><BackLink to="/projects">Projects</BackLink>
-    <PageHeading title={p.name} description={p.code} action={canManage && <Link className="button" to={'/projects/' + p.id + '/edit'}>Edit project</Link>} />
+    <PageHeading title={p.name} description={p.code} action={<div className="actions">
+      <Link className="button" to={'/projects/' + p.id + '/bom'}>Bill of materials</Link>
+      {canManage && <Link className="button" to={'/projects/' + p.id + '/edit'}>Edit project</Link>}
+    </div>} />
     <section className="panel info-panel"><h2>Project overview</h2><dl className="site-fields">
       {fields.map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
     </dl></section>

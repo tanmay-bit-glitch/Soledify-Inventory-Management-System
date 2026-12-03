@@ -8,7 +8,7 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.stream.Stream;
 
-final class InventoryCsv {
+public final class InventoryCsv {
     private InventoryCsv() {}
 
     static void write(OutputStream output, Stream<StockPosition> rows, String currency) throws IOException {
@@ -25,13 +25,13 @@ final class InventoryCsv {
         writer.flush();
     }
 
-    private static void csvRow(Writer output, Object... values) throws IOException {
+    public static void csvRow(Writer output, Object... values) throws IOException {
         for (int index = 0; index < values.length; index++) {
             if (index > 0) {
                 output.write(',');
             }
             Object value = values[index];
-            output.write(value instanceof Number ? value.toString() : textCell(value.toString()));
+            output.write(value instanceof Number ? value.toString() : textCell(value == null ? "" : value.toString()));
         }
         output.write("\r\n");
     }

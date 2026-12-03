@@ -107,6 +107,10 @@ public class ProjectController {
         return find(Access.from(auth),id,false);
     }
 
+    Project requireProject(JwtAuthenticationToken auth, long id, boolean lock) {
+        return find(Access.from(auth), id, lock);
+    }
+
     private Project find(Access access, long id, boolean lock) {
         return db.sql("SELECT * FROM projects WHERE id=:id AND " + access.filter() + (lock ? " FOR UPDATE" : ""))
                 .params(access.params()).param("id",id).query(Project.class).optional()

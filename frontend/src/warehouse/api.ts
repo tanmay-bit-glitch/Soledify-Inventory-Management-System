@@ -100,7 +100,7 @@ export const AccessContext = createContext('');
 export async function apiResponse(path: string, token: string, options: RequestInit = {}) {
   const headers = new Headers(options.headers);
   headers.set('Authorization', 'Bearer ' + token);
-  if (options.body) headers.set('Content-Type', 'application/json');
+  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   let response: Response;
   try {
     response = await fetch(path, { ...options, headers });

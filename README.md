@@ -62,6 +62,7 @@ With the local dev API and frontend running, run the API integration suite and t
 python3 scripts/test_warehouse_api.py
 python3 scripts/test_transfer_api.py
 python3 scripts/test_project_api.py
+python3 scripts/test_bom_api.py
 export WAREHOUSE_E2E_MANAGER_TOKEN="$(python3 scripts/warehouse_token.py)"
 export WAREHOUSE_E2E_READER_TOKEN="$(python3 scripts/warehouse_token.py --read-only)"
 export SOLEDIFY_E2E_PROJECT_TOKEN="$(python3 scripts/warehouse_token.py --projects-only)"
@@ -81,3 +82,7 @@ See the [Phase 2 transfer workflow](docs/warehouse-phase-2.md) for permissions, 
 ## Phase 3 · Projects
 
 Open **Projects** to create solar project records, assign a manager, link a customer, and track capacity, dates, status and activity. The [Phase 3 integration notes](docs/project-phase-3.md) cover API routes, permissions, and the customer directory.
+
+## Phase 4 · Bills of materials
+
+Open **Bill of materials** from a project. The [Phase 4 BOM notes](docs/bom-phase-4.md) cover CSV import and export, stock views, revisions, and the API.

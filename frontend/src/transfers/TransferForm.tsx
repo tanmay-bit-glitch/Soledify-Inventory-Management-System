@@ -1,5 +1,5 @@
 import { useContext, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AccessContext, type Page, type StockPosition, type StorageLocation, type Warehouse,
   quantity, queryPath, request, useResource, warehouseApi,
@@ -12,13 +12,20 @@ type DraftItem = { stock: StockPosition; requested: string };
 export default function TransferForm() {
   const token = useContext(AccessContext);
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const suggestedSku = (params.get('sku') ?? '').slice(0, 64);
+  const suggestedDestinationId = params.get('destination');
+  const suggestedDestination = useResource<Warehouse>(suggestedDestinationId && /^[1-9][0-9]*$/.test(suggestedDestinationId)
+    ? warehouseApi + '/' + suggestedDestinationId : null);
   const capabilities = useResource<{ canCreate: boolean }>(transferApi + '/capabilities');
   const [siteSearch, setSiteSearch] = useState('');
   const sites = useResource<Page<Warehouse>>(queryPath(warehouseApi, { active: true, size: 100, search: siteSearch }));
   const [source, setSource] = useState<Warehouse>();
-  const [destination, setDestination] = useState<Warehouse>();
+  const [chosenDestination, setDestination] = useState<Warehouse | null>();
+  const destination = chosenDestination === undefined && suggestedDestination.value?.active && suggestedDestination.value.id !== source?.id
+    ? suggestedDestination.value : chosenDestination ?? undefined;
   const [bin, setBin] = useState('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(suggestedSku);
   const [page, setPage] = useState(0);
   const [items, setItems] = useState<DraftItem[]>([]);
   const [error, setError] = useState<Error>();
@@ -71,14 +78,14 @@ export default function TransferForm() {
           {sites.error && <Feedback error={sites.error} retry={sites.reload} />}
           <label className="field"><span>Source warehouse</span>
             <select required value={source?.id ?? ''} onChange={(event) => {
-              setSource(selectSite(event.target.value, source, destination)); setItems([]); setPage(0); setSearch('');
+              setSource(selectSite(event.target.value, source, destination)); setItems([]); setPage(0); setSearch(suggestedSku);
             }}>
               <option value="">Choose a source</option>{siteOptions(source, destination)}
             </select>
           </label>
           <label className="field"><span>Destination warehouse</span>
             <select required value={destination?.id ?? ''} onChange={(event) => {
-              setDestination(selectSite(event.target.value, destination, source)); setBin('');
+              setDestination(selectSite(event.target.value, destination, source) ?? null); setBin('');
             }}>
               <option value="">Choose a destination</option>{siteOptions(destination, source)}
             </select>
@@ -91,7 +98,7 @@ export default function TransferForm() {
           </label>
           {bins.error && <Feedback error={bins.error} retry={bins.reload} />}
           {bins.value && !bins.value.some((item) => item.kind === 'BIN') && <p className="muted">Add a bin at the destination warehouse first.</p>}
-          <label className="field full"><span>Transfer reason</span><input name="reason" required maxLength={500} /></label>
+          <label className="field full"><span>Transfer reason</span><input name="reason" required maxLength={500} defaultValue={(params.get('reason') ?? '').slice(0, 500)} /></label>
         </div>
       </fieldset>
       {source && <section className="panel" aria-labelledby="source-stock">
