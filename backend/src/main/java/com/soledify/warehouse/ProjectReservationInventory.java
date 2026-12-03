@@ -72,6 +72,21 @@ public class ProjectReservationInventory {
         }
     }
 
+    public void dispatch(long positionId, BigDecimal quantity, String reference, String actor) {
+        int changed = db.sql("""
+                UPDATE warehouse_inventory_positions SET physical=physical-:quantity,reserved=reserved-:quantity
+                WHERE id=:position AND reserved>=:quantity AND physical-unavailable>=:quantity
+                """).param("position",positionId).param("quantity",quantity).update();
+        if (changed != 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"The bin no longer has enough eligible reserved stock.");
+        }
+        db.sql("""
+                INSERT INTO warehouse_stock_movements (position_id,movement_type,quantity_delta,reference,actor)
+                VALUES (:position,'PROJECT_DISPATCH',:delta,:reference,:actor)
+                """).param("position",positionId).param("delta",quantity.negate()).param("reference",reference)
+                .param("actor",actor).update();
+    }
+
     private static ResponseStatusException positionUnavailable() {
         return new ResponseStatusException(HttpStatus.BAD_REQUEST,"Choose a stock position for this SKU within your warehouse scope.");
     }

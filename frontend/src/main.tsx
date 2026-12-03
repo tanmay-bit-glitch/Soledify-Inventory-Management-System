@@ -10,6 +10,7 @@ import TransferForm from './transfers/TransferForm';
 import TransferDetails from './transfers/TransferDetails';
 import { AccessContext, type Overview, request, useResource, warehouseApi } from './warehouse/api';
 import { Feedback, Loading } from './warehouse/ui';
+import { ProjectAllocations, ProjectDispatches } from './projects/ProjectMaterials';
 import ProjectReservations from './projects/ProjectReservations';
 import ProjectBom from './projects/ProjectBom';
 import { ProjectDirectory, ProjectRoute } from './projects/Projects';
@@ -57,6 +58,8 @@ function App() {
           <Route path="/projects" element={<ProjectDirectory />} />
           <Route path="/projects/new" element={<ProjectRoute key="create" mode="create" />} />
           <Route path="/projects/:id" element={<ProjectRoute key="detail" mode="detail" />} />
+          <Route path="/projects/:id/allocations" element={<ProjectAllocations />} />
+          <Route path="/projects/:id/dispatches" element={<ProjectDispatches />} />
           <Route path="/projects/:id/reservations" element={<ProjectReservations />} />
           <Route path="/projects/:id/bom" element={<ProjectBom />} />
           <Route path="/projects/:id/edit" element={<ProjectRoute key="edit" mode="edit" />} />

@@ -12,7 +12,8 @@ test('manager reserves stock from a BOM item, adjusts it and releases it', async
   await page.getByRole('button', { name: 'Select Pune Solar Depot BIN-01' }).click();
   await page.getByLabel('Reservation quantity (each)').fill('3');
   await page.getByRole('button', { name: 'Save reservation' }).click();
-  const reserved = page.getByRole('row').filter({ hasText: /DEMO-PV550/ });
+  const reserved = page.getByRole('region', { name: 'Stock reservations' }).getByRole('row')
+    .filter({ hasText: 'DEMO-PV550' }).filter({ hasText: 'Pune Solar Depot' });
   await expect(reserved.getByText('3 each')).toBeVisible();
   await reserved.getByRole('button', { name: 'Edit' }).click();
   await page.getByLabel('Reservation quantity (each)').fill('4');

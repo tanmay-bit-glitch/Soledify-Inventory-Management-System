@@ -57,7 +57,9 @@ class WarehouseSecurity {
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers("/api/health", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .requestMatchers("/api/workspace").hasAnyAuthority("warehouse.read", "warehouse.manage", "project.read", "project.manage")
-                        .requestMatchers("/api/projects/*/reservations", "/api/projects/*/reservations/**")
+                        .requestMatchers("/api/projects/*/reservations", "/api/projects/*/reservations/**",
+                                "/api/projects/*/allocations", "/api/projects/*/allocations/**",
+                                "/api/projects/*/dispatches", "/api/projects/*/dispatches/**")
                             .hasAnyAuthority("project.read", "project.manage")
                         .requestMatchers(HttpMethod.GET, "/api/projects", "/api/projects/**").hasAnyAuthority("project.read", "project.manage")
                         .requestMatchers("/api/projects", "/api/projects/**").hasAuthority("project.manage")

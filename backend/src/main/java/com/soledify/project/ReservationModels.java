@@ -10,7 +10,7 @@ import java.time.Instant;
 final class ReservationModels {
     private ReservationModels() {}
 
-    enum State { ACTIVE, RELEASED, EXPIRED, CANCELLED }
+    enum State { ACTIVE, RELEASED, EXPIRED, CANCELLED, CONSUMED }
 
     record Create(@Positive long bomItemId, @Positive long positionId,
             @NotNull @Positive @Digits(integer=13,fraction=3) BigDecimal quantity, Instant expiresAt) {}

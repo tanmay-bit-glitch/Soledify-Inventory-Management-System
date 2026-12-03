@@ -50,11 +50,13 @@ class ReservationService {
         return defaultExpiry.toSeconds();
     }
 
-    ProjectController.Page<Reservation> list(long project, List<Long> sites, State status, Long bomItemId, int page, int size) {
+    ProjectController.Page<Reservation> list(long project, List<Long> sites, State status, Long bomItemId, boolean unallocated, int page, int size) {
         if (sites.isEmpty()) return new ProjectController.Page<>(List.of(),0,page,size);
         String filter = " WHERE r.project_id=:project AND r.warehouse_id IN (:sites)"
                 + (status == null ? "" : " AND r.status=:status")
-                + (bomItemId == null ? "" : " AND r.bom_id=:bom");
+                + (bomItemId == null ? "" : " AND r.bom_id=:bom")
+                + (unallocated ? " AND r.status='ACTIVE' AND r.expires_at>UTC_TIMESTAMP(6)"
+                        + " AND NOT EXISTS (SELECT 1 FROM material_allocations a WHERE a.active_reservation_id=r.id)" : "");
         var params = new java.util.HashMap<String,Object>();
         params.put("project",project);
         params.put("sites",sites);
@@ -123,6 +125,9 @@ class ReservationService {
         checkActive(current,input.version());
         if (!current.expiresAt().isAfter(Instant.now())) throw conflict("This reservation has reached its expiry.");
         var expiry = input.expiresAt() == null ? current.expiresAt() : validateExpiry(input.expiresAt());
+        if (input.quantity().compareTo(allocated(current.id())) < 0) {
+            throw conflict("Cancel the open allocation before reducing the reservation below its allocated quantity.");
+        }
         var delta = input.quantity().subtract(current.quantity());
         checkQuantity(line(project.id(),current.bomId()),input.quantity(),delta);
         inventory.lockWarehouses(List.of(current.warehouseId()),delta.signum() > 0);
@@ -178,7 +183,43 @@ class ReservationService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"BOM item not found."));
     }
 
+    BigDecimal allocated(long reservation) {
+        return db.sql("""
+                SELECT COALESCE(SUM(quantity-dispatched_quantity),0) FROM material_allocations
+                WHERE active_reservation_id=:id
+                """).param("id",reservation).query(BigDecimal.class).single();
+    }
+
+    void consume(Reservation reservation, BigDecimal quantity, String actor, String reference) {
+        if (reservation.status() != State.ACTIVE || !reservation.expiresAt().isAfter(Instant.now())
+                || quantity.compareTo(reservation.quantity()) > 0) {
+            throw conflict("The allocation no longer has enough active reserved stock.");
+        }
+        inventory.dispatch(reservation.positionId(),quantity,reference,actor);
+        int changed = db.sql("""
+                UPDATE project_bom SET reserved_quantity=reserved_quantity-:quantity,
+                    dispatched_quantity=dispatched_quantity+:quantity,version=version+1
+                WHERE id=:bom AND reserved_quantity>=:quantity
+                """).param("quantity",quantity).param("bom",reservation.bomId()).update();
+        if (changed != 1) throw conflict("The BOM no longer has enough reserved stock.");
+
+        var remainder = reservation.quantity().subtract(quantity);
+        if (remainder.signum() == 0) {
+            db.sql("UPDATE stock_reservations SET status='CONSUMED',updated_at=UTC_TIMESTAMP(6),version=version+1 WHERE id=:id")
+                    .param("id",reservation.id()).update();
+        } else {
+            db.sql("UPDATE stock_reservations SET quantity=:quantity,updated_at=UTC_TIMESTAMP(6),version=version+1 WHERE id=:id")
+                    .param("quantity",remainder).param("id",reservation.id()).update();
+        }
+        event(reservation.id(),"DISPATCH",actor,reservation.quantity(),remainder,reservation.expiresAt(),reservation.expiresAt());
+    }
+
     private void close(Reservation current, State state, String actor) {
+        db.sql("""
+                UPDATE material_allocations SET status='CANCELLED',cancelled_by=:actor,
+                    cancelled_at=UTC_TIMESTAMP(6),cancellation_reason=:reason WHERE active_reservation_id=:id
+                """).param("actor",actor).param("reason","Reservation " + state.name().toLowerCase(java.util.Locale.ROOT))
+                .param("id",current.id()).update();
         var delta = current.quantity().negate();
         inventory.adjust(current.positionId(),delta);
         adjustLine(current.bomId(),delta);

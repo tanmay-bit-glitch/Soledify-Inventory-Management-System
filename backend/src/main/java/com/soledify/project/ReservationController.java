@@ -55,9 +55,10 @@ public class ReservationController {
     @Transactional(readOnly=true)
     ProjectController.Page<Reservation> list(JwtAuthenticationToken auth, @PathVariable @Positive long projectId,
             @RequestParam(required=false) State status, @RequestParam(required=false) @Positive Long bomItemId,
+            @RequestParam(defaultValue="false") boolean unallocated,
             @RequestParam(defaultValue="0") @Min(0) int page, @RequestParam(defaultValue="20") @Min(1) @Max(100) int size) {
         projects.requireProject(auth,projectId,false);
-        return reservations.list(projectId,inventory.visibleWarehouseIds(auth),status,bomItemId,page,size);
+        return reservations.list(projectId,inventory.visibleWarehouseIds(auth),status,bomItemId,unallocated,page,size);
     }
 
     @GetMapping("/{id}/history")

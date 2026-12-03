@@ -6,7 +6,7 @@ import { BackLink, Empty, Feedback, Loading, PageHeading, Pagination, SearchFiel
 type Options = { canReserve: boolean; canRelease: boolean; defaultExpirySeconds: number };
 type Line = { id: number; sku: string; material: string; unit: string; shortage: number };
 type Position = { id: number; warehouse: string; bin: string; available: number };
-const states = { ACTIVE: 'Active', RELEASED: 'Released', EXPIRED: 'Expired', CANCELLED: 'Cancelled' } as const;
+const states = { ACTIVE: 'Active', RELEASED: 'Released', EXPIRED: 'Expired', CANCELLED: 'Cancelled', CONSUMED: 'Consumed' } as const;
 type State = keyof typeof states;
 type Reservation = {
   id: number; bomId: number; sku: string; unit: string; warehouse: string; bin: string; quantity: number;
@@ -75,6 +75,7 @@ function ReservationPage({ projectId, lineId }: { projectId: string; lineId?: nu
     <BackLink to={'/projects/' + projectId}>Project details</BackLink>
     <PageHeading title="Stock reservations" description={project.value.name} action={<div className="actions">
       <Link className="button" to={'/projects/' + projectId + '/bom'}>Bill of materials</Link>
+      <Link className="button" to={'/projects/' + projectId + '/allocations'}>Material allocations</Link>
       {canReserve && <button className="button primary" type="button" onClick={() => setEditor('new')}>Reserve stock</button>}
     </div>} />
     {lineId && <p>{linkedLine.value ? 'Showing reservations for ' + linkedLine.value.sku + '. ' : 'Showing reservations for the selected BOM item. '}<Link className="cell-link" to={'/projects/' + projectId + '/reservations'}>Show all items</Link></p>}

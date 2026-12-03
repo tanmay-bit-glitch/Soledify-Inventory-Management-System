@@ -37,4 +37,4 @@ erDiagram
     stock_reservations ||--o{ project_reservation_requests : deduplicates
 ```
 
-Phase 6 adds project allocation and dispatch, including consumption of the corresponding reservation.
+[Phase 6](dispatch-phase-6.md) adds allocation and dispatch, which consumes the corresponding reservation.

@@ -14,7 +14,7 @@ type Project = {
   customerRef: string | null; customerName: string | null; capacity: number; capacityUnit: 'KW' | 'MW';
   startDate: string; deadline: string; status: Status;
 };
-type Overview = { total: number; active: number; completed: number; canManage: boolean; canCreate: boolean;
+type Overview = { total: number; active: number; completed: number; pendingAllocations: number; canManage: boolean; canCreate: boolean;
   upcoming: { id: number; name: string; deadline: string }[] };
 type Activity = { id: number; actor: string; detail: string; occurredAt: string };
 const capacityLabel = (unit: Project['capacityUnit']) => unit === 'KW' ? 'kW' : 'MW';
@@ -31,7 +31,7 @@ export function ProjectDirectory() {
     {overview.error && <Feedback error={overview.error} retry={overview.reload} />}
     {overview.value && <>
       <section className="metrics" aria-label="Project summary">
-        {[['Total projects', overview.value.total], ['Active projects', overview.value.active], ['Completed projects', overview.value.completed]]
+        {[['Total projects', overview.value.total], ['Active projects', overview.value.active], ['Completed projects', overview.value.completed], ['Pending allocations', overview.value.pendingAllocations]]
           .map(([label, value]) => <div className="metric" key={label}><h2 className="metric-label">{label}</h2><div className="metric-value">{value}</div></div>)}
       </section>
       <section className="panel"><div className="panel-header"><h2>Upcoming deadlines · 30 days</h2></div>
@@ -79,6 +79,8 @@ function ProjectDetail({ project: p, canManage }: { project: Project; canManage:
     <PageHeading title={p.name} description={p.code} action={<div className="actions">
       <Link className="button" to={'/projects/' + p.id + '/bom'}>Bill of materials</Link>
       <Link className="button" to={'/projects/' + p.id + '/reservations'}>Stock reservations</Link>
+      <Link className="button" to={'/projects/' + p.id + '/allocations'}>Material allocations</Link>
+      <Link className="button" to={'/projects/' + p.id + '/dispatches'}>Dispatches</Link>
       {canManage && <Link className="button" to={'/projects/' + p.id + '/edit'}>Edit project</Link>}
     </div>} />
     <section className="panel info-panel"><h2>Project overview</h2><dl className="site-fields">

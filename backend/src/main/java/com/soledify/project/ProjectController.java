@@ -1,5 +1,6 @@
 package com.soledify.project;
 
+import com.soledify.warehouse.ProjectReservationInventory;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -39,16 +40,19 @@ public class ProjectController {
     record Page<T>(List<T> items, long total, int page, int size) {}
     record Activity(long id, String actor, String detail, java.time.Instant occurredAt) {}
     record Deadline(long id, String name, LocalDate deadline) {}
-    record Overview(long total, long active, long completed, List<Deadline> upcoming, boolean canCreate, boolean canManage) {}
+    record Overview(long total, long active, long completed, long pendingAllocations, List<Deadline> upcoming, boolean canCreate, boolean canManage) {}
     private static final String OPEN = "status NOT IN ('COMPLETED','CANCELLED')";
     private final JdbcClient db;
     private final ProjectCustomers customers;
     private final ReservationService reservations;
+    private final ProjectReservationInventory inventory;
 
-    ProjectController(JdbcClient db, ProjectCustomers customers, ReservationService reservations) {
+    ProjectController(JdbcClient db, ProjectCustomers customers, ReservationService reservations,
+            ProjectReservationInventory inventory) {
         this.db = db;
         this.customers = customers;
         this.reservations = reservations;
+        this.inventory = inventory;
     }
 
     private record Access(boolean global, boolean manage, String actor, List<Long> ids) {
@@ -78,9 +82,16 @@ public class ProjectController {
         var deadlines = db.sql("SELECT id,name,deadline FROM projects WHERE " + access.filter() + " AND " + OPEN
                 + " AND deadline BETWEEN CURRENT_DATE AND CURRENT_DATE + INTERVAL 30 DAY ORDER BY deadline,id LIMIT 10")
                 .params(access.params()).query(Deadline.class).list();
+        var sites = inventory.visibleWarehouseIds(auth);
+        long pending = sites.isEmpty() ? 0 : db.sql("""
+                SELECT COUNT(*) FROM material_allocations a JOIN stock_reservations r ON r.id=a.reservation_id
+                WHERE a.status='ALLOCATED' AND r.expires_at>UTC_TIMESTAMP(6) AND r.warehouse_id IN (:sites)
+                    AND a.project_id IN (SELECT id FROM projects WHERE
+                """ + access.filter() + " AND " + OPEN + ")")
+                .params(access.params()).param("sites",sites).query(Long.class).single();
         return db.sql("SELECT COUNT(*), COUNT(CASE WHEN " + OPEN + " THEN 1 END), COUNT(CASE WHEN status='COMPLETED' THEN 1 END)"
                 + " FROM projects WHERE " + access.filter()).params(access.params())
-                .query((r,i) -> new Overview(r.getLong(1), r.getLong(2), r.getLong(3), deadlines,
+                .query((r,i) -> new Overview(r.getLong(1), r.getLong(2), r.getLong(3), pending, deadlines,
                         access.manage && access.global, access.manage)).single();
     }
 

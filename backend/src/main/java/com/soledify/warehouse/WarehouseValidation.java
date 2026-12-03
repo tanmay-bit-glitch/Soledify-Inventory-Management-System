@@ -10,7 +10,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-@RestControllerAdvice(assignableTypes = {WarehouseController.class, TransferController.class, com.soledify.project.ProjectController.class, com.soledify.project.BomController.class, com.soledify.project.ReservationController.class})
+@RestControllerAdvice(assignableTypes = {WarehouseController.class, TransferController.class, com.soledify.project.ProjectController.class, com.soledify.project.BomController.class, com.soledify.project.ReservationController.class, com.soledify.project.DispatchController.class})
 @Order(Ordered.HIGHEST_PRECEDENCE)
 class WarehouseValidation {
     @ExceptionHandler(MethodArgumentNotValidException.class)
