@@ -57,7 +57,7 @@ if __name__ == "__main__":
     granted = ["warehouse.read"] if args.read_only else ["warehouse.read", "warehouse.manage"]
     granted.append("project.read")
     if not args.read_only:
-        granted.extend(["project.manage", "bom.manage"])
+        granted.extend(["project.manage", "bom.manage", "reservation.create", "reservation.release"])
     if not args.project_id and not args.warehouse_id:
         granted.append("project.all")
     if not args.warehouse_id and not args.project_id:
@@ -65,6 +65,6 @@ if __name__ == "__main__":
     if not args.read_only:
         granted.extend(["transfer.create", "transfer.approve", "transfer.dispatch", "transfer.receive"])
     if args.projects_only:
-        granted = [permission for permission in granted if permission.startswith("project.") or permission == "bom.manage"]
+        granted = [permission for permission in granted if permission.startswith("project.") or permission in ("bom.manage", "reservation.create", "reservation.release")]
     print(token(signing_key, subject=args.subject, audience=config.get("JWT_AUDIENCE", "soledify-warehouse"),
                 permissions=granted, warehouse_ids=args.warehouse_id, project_ids=args.project_id))

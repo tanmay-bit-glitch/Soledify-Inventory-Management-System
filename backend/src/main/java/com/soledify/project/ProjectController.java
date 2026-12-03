@@ -43,10 +43,12 @@ public class ProjectController {
     private static final String OPEN = "status NOT IN ('COMPLETED','CANCELLED')";
     private final JdbcClient db;
     private final ProjectCustomers customers;
+    private final ReservationService reservations;
 
-    ProjectController(JdbcClient db, ProjectCustomers customers) {
+    ProjectController(JdbcClient db, ProjectCustomers customers, ReservationService reservations) {
         this.db = db;
         this.customers = customers;
+        this.reservations = reservations;
     }
 
     private record Access(boolean global, boolean manage, String actor, List<Long> ids) {
@@ -164,6 +166,9 @@ public class ProjectController {
                         start_date=:start,deadline=:deadline,status=:status,version=version+1 WHERE id=:id
                     """).params(parameters(input,old)).param("id",id).update();
         } catch (DuplicateKeyException error) { throw duplicateCode(); }
+        if (input.status == Status.CANCELLED && old.status != Status.CANCELLED) {
+            reservations.cancelProject(id,access.actor);
+        }
         audit(id,access.actor,old.status == input.status ? "Updated project details." : "Changed status from " + old.status + " to " + input.status + ".");
         return find(access,id,false);
     }

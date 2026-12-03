@@ -147,6 +147,10 @@ class WarehouseService {
             if (hasActiveTransfers) {
                 throw conflict("Resolve the warehouse's approved and in-transit transfers before deactivating it.");
             }
+            boolean hasReservations = db.sql("""
+                    SELECT EXISTS (SELECT 1 FROM stock_reservations WHERE warehouse_id=:id AND status='ACTIVE')
+                    """).param("id",id).query(Boolean.class).single();
+            if (hasReservations) throw conflict("Release this warehouse's project reservations before deactivating it.");
             db.sql("UPDATE warehouses SET active = FALSE, version = version + 1 WHERE id = :id")
                     .param("id", id).update();
             audit(id, "WAREHOUSE_DEACTIVATED", scope.actor(), "Deactivated " + current.code() + ".");

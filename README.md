@@ -63,6 +63,7 @@ python3 scripts/test_warehouse_api.py
 python3 scripts/test_transfer_api.py
 python3 scripts/test_project_api.py
 python3 scripts/test_bom_api.py
+python3 scripts/test_reservation_api.py
 export WAREHOUSE_E2E_MANAGER_TOKEN="$(python3 scripts/warehouse_token.py)"
 export WAREHOUSE_E2E_READER_TOKEN="$(python3 scripts/warehouse_token.py --read-only)"
 export SOLEDIFY_E2E_PROJECT_TOKEN="$(python3 scripts/warehouse_token.py --projects-only)"
@@ -86,3 +87,7 @@ Open **Projects** to create solar project records, assign a manager, link a cust
 ## Phase 4 · Bills of materials
 
 Open **Bill of materials** from a project. The [Phase 4 BOM notes](docs/bom-phase-4.md) cover CSV import and export, stock views, revisions, and the API.
+
+## Phase 5 · Stock reservations
+
+Open **Stock reservations** from a project or BOM item. The [Phase 5 reservation notes](docs/reservation-phase-5.md) cover scope, expiry, inventory updates and the API.

@@ -108,6 +108,7 @@ function BomPage({ projectId }: { projectId: string }) {
     <BackLink to={'/projects/' + projectId}>Project details</BackLink>
     <PageHeading title="Bill of materials" description={project.value.name}
       action={<div className="actions">
+        <Link className="button" to={'/projects/' + projectId + '/reservations'}>Stock reservations</Link>
         <button className="button" type="button" onClick={exportCsv} disabled={working}>{shortages ? 'Export shortages CSV' : 'Export BOM CSV'}</button>
         {canEdit && <button className="button primary" type="button" onClick={() => setEditor('new')}>Add material</button>}
       </div>} />
@@ -145,6 +146,7 @@ function BomPage({ projectId }: { projectId: string }) {
             <td>{quantity(line.dispatchedQuantity)}</td><td>{quantity(line.shortage)}</td>
             <td>{nameFor(line.preferredWarehouseId)}</td><td>{line.requiredBy}</td><td><div className="actions">
               <button className="button" type="button" onClick={() => setStockLine(line)}>View stock</button>
+              <Link className="button" to={queryPath('/projects/' + projectId + '/reservations', { bomItemId: line.id })}>Reservations</Link>
               {canEdit && <><button className="button" type="button" onClick={() => setEditor(line)}>Edit</button>
                 <button className="button danger" type="button" disabled={working} onClick={() => remove(line)}>Remove</button></>}
             </div></td>

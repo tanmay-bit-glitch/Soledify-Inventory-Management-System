@@ -78,6 +78,7 @@ function ProjectDetail({ project: p, canManage }: { project: Project; canManage:
   return <><BackLink to="/projects">Projects</BackLink>
     <PageHeading title={p.name} description={p.code} action={<div className="actions">
       <Link className="button" to={'/projects/' + p.id + '/bom'}>Bill of materials</Link>
+      <Link className="button" to={'/projects/' + p.id + '/reservations'}>Stock reservations</Link>
       {canManage && <Link className="button" to={'/projects/' + p.id + '/edit'}>Edit project</Link>}
     </div>} />
     <section className="panel info-panel"><h2>Project overview</h2><dl className="site-fields">
