@@ -74,15 +74,17 @@ public class BomController {
     private final ObjectMapper json;
     private final Validator validator;
     private final ReadinessService readiness;
+    private final ProductRecommendations recommendations;
 
     BomController(ProjectController projects, ProjectStock stock, JdbcClient db, ObjectMapper json, Validator validator,
-            ReadinessService readiness) {
+            ReadinessService readiness, ProductRecommendations recommendations) {
         this.projects = projects;
         this.stock = stock;
         this.db = db;
         this.json = json;
         this.validator = validator;
         this.readiness = readiness;
+        this.recommendations = recommendations;
     }
 
     @GetMapping("/options")
@@ -126,12 +128,7 @@ public class BomController {
     Stock stock(JwtAuthenticationToken auth, @PathVariable @Positive long projectId, @PathVariable @Positive long lineId) {
         projects.requireProject(auth, projectId, false);
         var item = find(projectId,lineId);
-        var alternatives = db.sql("SELECT " + MATERIAL + CATALOG + """
-                JOIN bom_material_profiles chosen ON chosen.variant_id=:id AND chosen.compatibility_group=profile.compatibility_group
-                WHERE v.id<>:id AND c.name=:category AND v.inventory_unit=:unit ORDER BY v.sku LIMIT 20
-                """).param("id",item.variantId()).param("category",item.category()).param("unit",item.unit())
-                .query(Material.class).list();
-        return new Stock(stock.availability(auth,item.variantId()),alternatives);
+        return new Stock(stock.availability(auth,item.variantId()),recommendations.alternatives(item.variantId()));
     }
 
     @GetMapping("/revisions")
@@ -262,7 +259,7 @@ public class BomController {
         return line;
     }
 
-    private Line find(long projectId, long lineId) {
+    Line find(long projectId, long lineId) {
         return db.sql(LINES + " AND b.id=:line").param("project",projectId).param("line",lineId).query(Line.class).optional()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"BOM item not found."));
     }

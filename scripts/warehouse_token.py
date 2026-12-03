@@ -55,9 +55,9 @@ if __name__ == "__main__":
     if len(signing_key.encode()) < 32:
         parser.error("Set WAREHOUSE_DEV_SIGNING_KEY to at least 32 bytes in .env or the environment.")
     granted = ["warehouse.read"] if args.read_only else ["warehouse.read", "warehouse.manage"]
-    granted.append("project.read")
+    granted.extend(["project.read", "recommendations.read"])
     if not args.read_only:
-        granted.extend(["project.manage", "bom.manage", "reservation.create", "reservation.release", "dispatch.manage"])
+        granted.extend(["project.manage", "bom.manage", "reservation.create", "reservation.release", "dispatch.manage", "recommendations.approve"])
     if not args.project_id and not args.warehouse_id:
         granted.append("project.all")
     if not args.warehouse_id and not args.project_id:
@@ -65,6 +65,6 @@ if __name__ == "__main__":
     if not args.read_only:
         granted.extend(["transfer.create", "transfer.approve", "transfer.dispatch", "transfer.receive"])
     if args.projects_only:
-        granted = [permission for permission in granted if permission.startswith("project.") or permission in ("bom.manage", "reservation.create", "reservation.release", "dispatch.manage")]
+        granted = [permission for permission in granted if permission.startswith(("project.", "recommendations.")) or permission in ("bom.manage", "reservation.create", "reservation.release", "dispatch.manage")]
     print(token(signing_key, subject=args.subject, audience=config.get("JWT_AUDIENCE", "soledify-warehouse"),
                 permissions=granted, warehouse_ids=args.warehouse_id, project_ids=args.project_id))

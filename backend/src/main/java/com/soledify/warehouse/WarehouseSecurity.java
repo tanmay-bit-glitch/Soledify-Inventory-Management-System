@@ -59,7 +59,8 @@ class WarehouseSecurity {
                         .requestMatchers("/api/workspace").hasAnyAuthority("warehouse.read", "warehouse.manage", "project.read", "project.manage")
                         .requestMatchers("/api/projects/*/reservations", "/api/projects/*/reservations/**",
                                 "/api/projects/*/allocations", "/api/projects/*/allocations/**",
-                                "/api/projects/*/dispatches", "/api/projects/*/dispatches/**")
+                                "/api/projects/*/dispatches", "/api/projects/*/dispatches/**",
+                                "/api/projects/*/bom/*/recommendations", "/api/projects/*/bom/*/recommendations/**")
                             .hasAnyAuthority("project.read", "project.manage")
                         .requestMatchers(HttpMethod.GET, "/api/projects", "/api/projects/**").hasAnyAuthority("project.read", "project.manage")
                         .requestMatchers("/api/projects", "/api/projects/**").hasAuthority("project.manage")

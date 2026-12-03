@@ -2,6 +2,8 @@ package com.soledify.warehouse;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Repository;
@@ -32,6 +34,24 @@ public class ProjectStock {
                 WHERE w.active AND
                 """ + scope.condition("w.id") + " GROUP BY w.id,w.code,w.name ORDER BY available DESC,w.name,w.id")
                 .params(scope.parameters()).param("variantId",variantId).query(Availability.class).list();
+    }
+
+    public Map<Long,List<Availability>> availability(JwtAuthenticationToken auth, List<Long> variants) {
+        if (variants.isEmpty()) return Map.of();
+        var scope = scope(auth);
+        record VariantSite(long variant, Availability availability) {}
+        return db.sql("""
+                SELECT s.variant_id,w.id,w.code,w.name,SUM(s.physical-s.unavailable-s.reserved) AS available,
+                    SUM(s.incoming) AS incoming
+                FROM warehouse_inventory_positions s JOIN warehouses w ON w.id=s.warehouse_id
+                WHERE w.active AND s.variant_id IN (:variants) AND
+                """ + scope.condition("w.id") + " GROUP BY s.variant_id,w.id,w.code,w.name "
+                + "HAVING available>0 ORDER BY available DESC,w.name,w.id")
+                .params(scope.parameters()).param("variants",variants)
+                .query((row,index) -> new VariantSite(row.getLong("variant_id"),new Availability(row.getLong("id"),
+                        row.getString("code"),row.getString("name"),row.getBigDecimal("available"),row.getBigDecimal("incoming"))))
+                .list().stream().collect(Collectors.groupingBy(VariantSite::variant,
+                        Collectors.mapping(VariantSite::availability,Collectors.toList())));
     }
 
     public record PendingTransfer(long id, String source, String destination, String status, BigDecimal quantity) {}

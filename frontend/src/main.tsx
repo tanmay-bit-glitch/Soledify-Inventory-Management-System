@@ -11,6 +11,7 @@ import TransferDetails from './transfers/TransferDetails';
 import { AccessContext, type Overview, request, useResource, warehouseApi } from './warehouse/api';
 import { Feedback, Loading } from './warehouse/ui';
 import { ProjectAllocations, ProjectDispatches } from './projects/ProjectMaterials';
+import ProjectRecommendations from './projects/ProjectRecommendations';
 import ProjectReadiness from './projects/ProjectReadiness';
 import ProjectReservations from './projects/ProjectReservations';
 import ProjectBom from './projects/ProjectBom';
@@ -63,6 +64,7 @@ function App() {
           <Route path="/projects/:id/dispatches" element={<ProjectDispatches />} />
           <Route path="/projects/:id/reservations" element={<ProjectReservations />} />
           <Route path="/projects/:id/readiness" element={<ProjectReadiness />} />
+          <Route path="/projects/:id/bom/:lineId/recommendations" element={<ProjectRecommendations />} />
           <Route path="/projects/:id/bom" element={<ProjectBom />} />
           <Route path="/projects/:id/edit" element={<ProjectRoute key="edit" mode="edit" />} />
           <Route path="*" element={<><h1>Page not found</h1><Link className="cell-link" to="/warehouses">Go to warehouse overview</Link></>} />

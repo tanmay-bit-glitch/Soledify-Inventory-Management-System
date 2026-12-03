@@ -146,6 +146,7 @@ function BomPage({ projectId }: { projectId: string }) {
             <td>{quantity(line.dispatchedQuantity)}</td><td>{quantity(line.shortage)}</td>
             <td>{nameFor(line.preferredWarehouseId)}</td><td>{line.requiredBy}</td><td><div className="actions">
               <button className="button" type="button" onClick={() => setStockLine(line)}>View stock</button>
+              <Link className="button" to={'/projects/' + projectId + '/bom/' + line.id + '/recommendations'}>Recommendations</Link>
               <Link className="button" to={queryPath('/projects/' + projectId + '/reservations', { bomItemId: line.id })}>Reservations</Link>
               {canEdit && <><button className="button" type="button" onClick={() => setEditor(line)}>Edit</button>
                 <button className="button danger" type="button" disabled={working} onClick={() => remove(line)}>Remove</button></>}
@@ -206,7 +207,7 @@ function MaterialStock({ line, base, canTransfer, projectCode, onClose }: {
         sku: line.sku, destination: line.preferredWarehouseId ?? undefined, reason: 'Project ' + projectCode + ' · ' + line.sku,
       })}>Request stock transfer</Link>}
       <h3>Catalog alternatives</h3>
-      {stock.value.alternatives.length ? <><p>Matched to the catalog compatibility profile. Requires approval before substitution.</p>
+      {stock.value.alternatives.length ? <><p>Candidates pass the catalog specification checks. Substitutions require engineering review.</p>
         <ul>{stock.value.alternatives.map((item) =>
           <li key={item.variantId}><strong>{item.sku}</strong> · {item.material} · {item.specifications}</li>)}</ul>
       </> : <Empty>No alternatives match the catalog compatibility profile.</Empty>}

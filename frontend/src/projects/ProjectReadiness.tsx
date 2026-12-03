@@ -80,7 +80,8 @@ function ReadinessPage({ projectId }: { projectId: string }) {
             <td>{quantity(row.dispatchedQuantity)} {row.unit}</td><td>{quantity(row.shortage)} {row.unit}</td>
             <td><div className="percent"><progress aria-label={'Readiness for ' + row.sku} value={row.percent} max={100} />
               <span>{quantity(row.percent)}%</span></div></td>
-            <td><button className="button" type="button" onClick={() => setSupply(row)}>View supply</button></td>
+            <td><div className="actions"><button className="button" type="button" onClick={() => setSupply(row)}>View supply</button>
+              <Link className="button" to={'/projects/' + projectId + '/bom/' + row.id + '/recommendations'}>Recommendations</Link></div></td>
           </tr>)}
         </Table> : <Empty>{report.value.summary.materialLines ? 'No materials match these filters.' : 'Add BOM items to calculate material readiness.'}</Empty>}
         <Pagination data={report.value.materials} onPage={setPage} />
