@@ -22,7 +22,7 @@ class InsightsService {
             boolean supplierLeadKnown, ForecastRules.Estimate forecast, ForecastRules.Restock restock, String reason) {}
     record Forecasts(int horizonDays, int historyWeeks, boolean projectDemandVisible, ProjectController.Page<Demand> rows) {}
     record Risk(long id, String code, String name, LocalDate deadline, LocalDate earliestShortage,
-            int shortages, int criticalShortages, int delayRiskLines, Long pendingTransfers) {}
+            int shortages, int criticalShortages, int delayRiskLines, Long pendingTransfers, Long pendingPurchaseOrders) {}
     record Insights(boolean canForecast, boolean canReadProjects, List<Warehouse> warehouses, int warningDays,
             boolean procurementConnected, ProjectController.Page<Risk> risks) {}
     private record Base(long warehouseId, String warehouse, String warehouseCode, long variantId, String sku, String material,
@@ -56,17 +56,19 @@ class InsightsService {
     }
     private final JdbcClient db;
     private final ProjectReservationInventory inventory;
+    private final ProjectProcurement procurement;
     private final ZoneId planningZone;
     private final int defaultLeadDays;
     private final int warningDays;
 
-    InsightsService(JdbcClient db, ProjectReservationInventory inventory,
+    InsightsService(JdbcClient db, ProjectReservationInventory inventory, ProjectProcurement procurement,
             @Value("${SOLEDIFY_READINESS_ZONE:Asia/Kolkata}") String zone,
             @Value("${SOLEDIFY_READINESS_WARNING_DAYS:7}") int warningDays,
             @Value("${SOLEDIFY_PLANNING_DEFAULT_LEAD_DAYS:14}") int defaultLeadDays) {
         if (defaultLeadDays < 1 || defaultLeadDays > 180) throw new IllegalArgumentException("Default lead time must be 1 to 180 days.");
         this.db = db;
         this.inventory = inventory;
+        this.procurement = procurement;
         this.planningZone = ZoneId.of(zone);
         this.defaultLeadDays = defaultLeadDays;
         this.warningDays = warningDays;
@@ -134,7 +136,7 @@ class InsightsService {
                         .param("sites",sites).query(Warehouse.class).list();
         var risks = projectAccess ? risks(ProjectController.Access.from(auth),sites,atRiskOnly,page,size)
                 : new ProjectController.Page<Risk>(List.of(),0,page,size);
-        return new Insights(warehouseAccess,projectAccess,warehouses,warningDays,false,risks);
+        return new Insights(warehouseAccess,projectAccess,warehouses,warningDays,true,risks);
     }
 
     private record RiskRow(long id, String code, String name, LocalDate deadline, LocalDate earliestShortage,
@@ -161,7 +163,8 @@ class InsightsService {
         var rows = db.sql(query + " ORDER BY delay_risk_lines DESC,critical_shortages DESC,earliest_shortage,p.id LIMIT :size OFFSET :offset")
                 .params(params).param("size",size).param("offset",(long)page*size).query(RiskRow.class).list();
         var results = rows.stream().map(row -> new Risk(row.id(),row.code(),row.name(),row.deadline(),row.earliestShortage(),
-                row.shortages(),row.criticalShortages(),row.delayRiskLines(),sites.isEmpty() ? null : pending(row.id(),sites))).toList();
+                row.shortages(),row.criticalShortages(),row.delayRiskLines(),sites.isEmpty() ? null : pending(row.id(),sites),
+                sites.isEmpty() ? null : procurement.pendingOrders(row.id(),sites))).toList();
         return new ProjectController.Page<>(results,total,page,size);
     }
 

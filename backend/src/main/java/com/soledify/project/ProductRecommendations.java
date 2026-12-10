@@ -175,7 +175,7 @@ class ProductRecommendations {
     }
 
     private List<Profile> matches(Profile source) {
-        return db.sql(PROFILES + " WHERE t.family=:family AND p.category_id=:category AND v.id<>:source ORDER BY v.sku")
+        return db.sql(PROFILES + " WHERE t.family=:family AND p.category_id=:category AND v.id<>:source AND v.active=TRUE AND p.active=TRUE AND c.active=TRUE ORDER BY v.sku")
                 .param("family",source.family().name()).param("category",source.categoryId()).param("source",source.variantId())
                 .query(profile).list().stream().filter(alternative -> compatible(source,alternative)).toList();
     }

@@ -45,7 +45,7 @@ class CustomerController {
     @ResponseStatus(HttpStatus.CREATED)
     Customer create(@Valid @RequestBody CustomerInput input, JwtAuthenticationToken auth) {
         Authz.require(auth, "customer.manage");
-        return service.create(input);
+        return service.create(input, auth.getName());
     }
 
     @PutMapping("/{id}")
@@ -54,19 +54,19 @@ class CustomerController {
             @Valid @RequestBody CustomerInput input,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "customer.manage");
-        return service.update(id, input);
+        return service.update(id, input, auth.getName());
     }
 
     @PostMapping("/{id}/deactivate")
     Customer deactivate(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.require(auth, "customer.manage");
-        return service.deactivate(id);
+        return service.deactivate(id, auth.getName());
     }
 
     @PostMapping("/{id}/reactivate")
     Customer reactivate(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.require(auth, "customer.manage");
-        return service.reactivate(id);
+        return service.reactivate(id, auth.getName());
     }
 
     @GetMapping("/export/pdf")

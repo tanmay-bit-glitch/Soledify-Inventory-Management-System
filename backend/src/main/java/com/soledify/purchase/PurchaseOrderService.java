@@ -2,11 +2,14 @@ package com.soledify.purchase;
 
 import static com.soledify.purchase.PurchaseOrderModels.*;
 
+import com.soledify.audit.AuditEventPublisher;
+import com.soledify.audit.SecurityAuditEvent;
 import com.soledify.export.DocumentExportService;
 import com.soledify.export.DocumentExportService.MetaField;
 import com.soledify.export.DocumentExportService.ReportDocument;
 import com.soledify.export.DocumentExportService.SummaryLine;
 import com.soledify.export.DocumentExportService.TableSpec;
+import com.soledify.warehouse.WarehouseScope;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Date;
@@ -16,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -32,10 +36,12 @@ class PurchaseOrderService {
 
     private final JdbcClient db;
     private final DocumentExportService exports;
+    private final AuditEventPublisher audit;
 
-    PurchaseOrderService(JdbcClient db, DocumentExportService exports) {
+    PurchaseOrderService(JdbcClient db, DocumentExportService exports, AuditEventPublisher audit) {
         this.db = db;
         this.exports = exports;
+        this.audit = audit;
     }
 
     @Transactional(readOnly = true)
@@ -46,7 +52,11 @@ class PurchaseOrderService {
                        pv.shoe_size, pv.colour
                 FROM product_variants pv
                 JOIN products p ON p.id = pv.product_id
-                WHERE LOCATE(
+                JOIN categories c ON c.id = p.category_id
+                WHERE pv.active = TRUE
+                  AND p.active = TRUE
+                  AND c.active = TRUE
+                  AND LOCATE(
                     :search,
                     CONCAT_WS(' ', pv.sku, p.name, pv.size_system,
                               pv.shoe_size, pv.colour)
@@ -68,13 +78,15 @@ class PurchaseOrderService {
     }
 
     @Transactional(readOnly = true)
-    List<WarehouseOption> warehouses() {
+    List<WarehouseOption> warehouses(WarehouseScope scope) {
         return db.sql("""
                 SELECT id, code, name
                 FROM warehouses
                 WHERE active = TRUE
+                  AND %s
                 ORDER BY name, id
-                """)
+                """.formatted(scope.condition("id")))
+                .params(scope.parameters())
                 .query((row, index) -> new WarehouseOption(
                         row.getLong("id"),
                         row.getString("code"),
@@ -166,18 +178,19 @@ class PurchaseOrderService {
     };
 
     @Transactional(readOnly = true)
-    List<PurchaseOrder> list(String search, String status, Long supplierId) {
-        var params = new HashMap<String, Object>();
+    List<PurchaseOrder> list(String search, String status, Long supplierId, WarehouseScope scope) {
+        var params = new HashMap<String, Object>(scope.parameters());
         params.put("search", search == null ? "" : search.strip());
         params.put("status", (status == null || status.isBlank()) ? null : status.strip().toUpperCase());
         params.put("supplierId", supplierId);
 
         return db.sql(SELECT_HEADER + """
-                WHERE (:status IS NULL OR po.status = :status)
+                WHERE %s
+                  AND (:status IS NULL OR po.status = :status)
                   AND (:supplierId IS NULL OR po.supplier_id = :supplierId)
                   AND LOCATE(:search, CONCAT_WS(' ', CONCAT('PO-', po.id), s.company_name, COALESCE(w.name, ''), COALESCE(po.notes, ''))) > 0
                 ORDER BY po.created_at DESC, po.id DESC
-                """)
+                """.formatted(scope.condition("po.warehouse_id")))
                 .params(params)
                 .query(HEADER)
                 .list()
@@ -187,12 +200,16 @@ class PurchaseOrderService {
     }
 
     @Transactional(readOnly = true)
-    PurchaseOrder get(long id) {
-        return assemble(findHeader(id));
+    PurchaseOrder get(long id, WarehouseScope scope) {
+        Header header = findHeader(id);
+        requireOptionalWarehouseAccess(scope, header.warehouseId());
+        return assemble(header);
     }
 
     @Transactional
-    PurchaseOrder create(PurchaseOrderInput input, String actor) {
+    PurchaseOrder create(PurchaseOrderInput input, WarehouseScope scope) {
+        String actor = scope.actor();
+        requireWritableWarehouseAccess(scope, input.warehouseId());
         requireActiveSupplier(input.supplierId());
         requireActiveWarehouse(input.warehouseId());
         validateItems(input.items());
@@ -218,12 +235,24 @@ class PurchaseOrderService {
 
         insertItems(id, input.items());
 
+        var meta = new HashMap<String, Object>();
+        meta.put("supplierId", input.supplierId());
+        if (input.warehouseId() != null) {
+            meta.put("warehouseId", input.warehouseId());
+        }
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "PO_CREATED", "PURCHASE_ORDER", Long.toString(id), "SUCCESS",
+                "Created PO-" + id + ".", meta));
+
         return assemble(findHeader(id));
     }
 
     @Transactional
-    PurchaseOrder update(long id, PurchaseOrderInput input, String actor) {
+    PurchaseOrder update(long id, PurchaseOrderInput input, WarehouseScope scope) {
+        String actor = scope.actor();
         Header current = lockHeader(id);
+        requireOptionalWarehouseAccess(scope, current.warehouseId());
+        requireWritableWarehouseAccess(scope, input.warehouseId());
         requireDraft(current);
 
         requireActiveSupplier(input.supplierId());
@@ -260,12 +289,22 @@ class PurchaseOrderService {
 
         insertItems(id, input.items());
 
+        var meta = new HashMap<String, Object>();
+        if (input.warehouseId() != null) {
+            meta.put("warehouseId", input.warehouseId());
+        }
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "PO_UPDATED", "PURCHASE_ORDER", Long.toString(id), "SUCCESS",
+                "Updated draft PO-" + id + ".", meta));
+
         return assemble(findHeader(id));
     }
 
     @Transactional
-    PurchaseOrder submit(long id, String actor) {
+    PurchaseOrder submit(long id, WarehouseScope scope) {
+        String actor = scope.actor();
         Header current = lockHeader(id);
+        requireOptionalWarehouseAccess(scope, current.warehouseId());
 
         if (current.status() != Status.DRAFT) {
             throw conflict("Only a DRAFT purchase order can be submitted.");
@@ -282,12 +321,19 @@ class PurchaseOrderService {
                 .param("id", id)
                 .update();
 
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "PO_SUBMITTED", "PURCHASE_ORDER", Long.toString(id), "SUCCESS",
+                "Submitted PO-" + id + " for approval.",
+                current.warehouseId() != null ? Map.of("warehouseId", current.warehouseId()) : Map.of()));
+
         return assemble(findHeader(id));
     }
 
     @Transactional
-    PurchaseOrder approve(long id, String actor) {
+    PurchaseOrder approve(long id, WarehouseScope scope) {
+        String actor = scope.actor();
         Header current = lockHeader(id);
+        requireOptionalWarehouseAccess(scope, current.warehouseId());
 
         if (current.status() != Status.SUBMITTED) {
             throw conflict("Only a SUBMITTED purchase order can be approved.");
@@ -311,12 +357,19 @@ class PurchaseOrderService {
                 .param("id", id)
                 .update();
 
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "PO_APPROVED", "PURCHASE_ORDER", Long.toString(id), "SUCCESS",
+                "Approved PO-" + id + ".",
+                current.warehouseId() != null ? Map.of("warehouseId", current.warehouseId()) : Map.of()));
+
         return assemble(findHeader(id));
     }
 
     @Transactional
-    PurchaseOrder cancel(long id, String actor) {
+    PurchaseOrder cancel(long id, WarehouseScope scope) {
+        String actor = scope.actor();
         Header current = lockHeader(id);
+        requireOptionalWarehouseAccess(scope, current.warehouseId());
 
         if (current.status() != Status.DRAFT
                 && current.status() != Status.SUBMITTED
@@ -337,31 +390,50 @@ class PurchaseOrderService {
                 .param("id", id)
                 .update();
 
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "PO_CANCELLED", "PURCHASE_ORDER", Long.toString(id), "SUCCESS",
+                "Cancelled PO-" + id + ".",
+                current.warehouseId() != null ? Map.of("warehouseId", current.warehouseId()) : Map.of()));
+
         return assemble(findHeader(id));
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportPdf(long id) {
-        PurchaseOrder order = get(id);
+    ResponseEntity<byte[]> exportPdf(long id, WarehouseScope scope) {
+        PurchaseOrder order = get(id, scope);
         return exports.pdfResponse("PO-" + id + ".pdf", buildOrderDoc(order), false);
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportExcel(long id) {
-        PurchaseOrder order = get(id);
+    ResponseEntity<byte[]> exportExcel(long id, WarehouseScope scope) {
+        PurchaseOrder order = get(id, scope);
         return exports.excelResponse("PO-" + id + ".xlsx", "PO-" + id, buildOrderDoc(order));
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportRegisterPdf(String search, String status, Long supplierId) {
-        var orders = list(search, status, supplierId);
+    ResponseEntity<byte[]> exportRegisterPdf(String search, String status, Long supplierId, WarehouseScope scope) {
+        var orders = list(search, status, supplierId, scope);
         return exports.pdfResponse("purchase-orders-register.pdf", buildRegisterDoc(orders), true);
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportRegisterExcel(String search, String status, Long supplierId) {
-        var orders = list(search, status, supplierId);
+    ResponseEntity<byte[]> exportRegisterExcel(String search, String status, Long supplierId, WarehouseScope scope) {
+        var orders = list(search, status, supplierId, scope);
         return exports.excelResponse("purchase-orders-register.xlsx", "Purchase Orders", buildRegisterDoc(orders));
+    }
+
+    private static void requireOptionalWarehouseAccess(WarehouseScope scope, Long warehouseId) {
+        scope.requireNullableAccess(warehouseId, "Purchase order not found.");
+    }
+
+    private static void requireWritableWarehouseAccess(WarehouseScope scope, Long warehouseId) {
+        if (warehouseId != null) {
+            scope.requireAccess(warehouseId);
+        } else if (!scope.all()) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Select an assigned warehouse (unassigned orders require warehouse.all).");
+        }
     }
 
     private ReportDocument buildOrderDoc(PurchaseOrder order) {
@@ -531,13 +603,19 @@ class PurchaseOrderService {
                 throw badRequest("A product variant cannot appear more than once in an order.");
             }
 
-            Integer count = db.sql("SELECT COUNT(*) FROM product_variants WHERE id = :id")
+            Boolean active = db.sql("""
+                    SELECT (pv.active AND p.active AND c.active)
+                    FROM product_variants pv
+                    JOIN products p ON p.id = pv.product_id
+                    JOIN categories c ON c.id = p.category_id
+                    WHERE pv.id = :id
+                    """)
                     .param("id", item.variantId())
-                    .query(Integer.class)
-                    .single();
-
-            if (count == 0) {
-                throw badRequest("Product variant " + item.variantId() + " does not exist.");
+                    .query(Boolean.class)
+                    .optional()
+                    .orElseThrow(() -> badRequest("Product variant " + item.variantId() + " does not exist."));
+            if (!Boolean.TRUE.equals(active)) {
+                throw conflict("Product variant " + item.variantId() + " is deactivated and cannot be added to a purchase order.");
             }
         }
     }

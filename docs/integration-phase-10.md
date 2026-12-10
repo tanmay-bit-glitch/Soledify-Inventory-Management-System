@@ -1,10 +1,10 @@
 # Phase 10 · Cross-module integration testing
 
-The regression runner uses two disposable MySQL databases, loopback-only services, and fresh test credentials. It builds both apps, runs unit tests and frontend checks, upgrades a V8 fixture to the current schema with the default profile, then runs API and browser tests with the development profile. It stops the test services on exit and prints the temporary directory that holds logs and data.
+The regression runner uses disposable MySQL databases, loopback-only services, and fresh test credentials. It builds both apps, checks the frontend, upgrades populated V8 and V16 databases, and runs the Java, Python, Node, and browser suites. It stops the test services on exit and prints the temporary directory that holds logs and data.
 
 ## Run the full check
 
-Install the usual project prerequisites and browser dependencies, plus an unpacked MySQL 8.4 server distribution and a MySQL-compatible client. From the project root, run:
+Install the project prerequisites, frontend dependencies with `npm ci` in `frontend`, and Playwright Chromium with `npx playwright install chromium`. Use an unpacked MySQL 8.4 server distribution and a MySQL-compatible client. Run the stack from the project root.
 
 ```sh
 MYSQL_BASE_DIR=/path/to/unpacked/mysql bash scripts/test_local_stack.sh
@@ -20,19 +20,11 @@ For an existing disposable development stack, the API suites can run with `pytho
 | --- | --- |
 | Moving warehouse stock into a project | A transfer creates the destination balance. Partial receipt keeps incoming and damaged stock out of availability. A project reserves eligible stock, allocates and dispatches it in two batches, then verifies BOM, readiness, forecasts and warehouse movement history. |
 | Dispatch write failure | A disposable MySQL trigger rejects the second shipment item after the first has been written. Shipment details, allocations, reservations, BOM totals, stock and movements roll back. The same request key succeeds after the fault is removed and replays without a duplicate shipment. |
-| Existing database upgrade | V8 stock, allocation and dispatch records survive the upgrade. The new coverage and demand views read the historical data. The default profile skips demo data and rejects a development token. |
+| Existing database upgrade | V8 stock, allocation and dispatch records survive the upgrade. The V16 upgrade preserves published Flyway checksums and existing inventory, purchasing, sales, employee, and project records. |
 | Read-only browser navigation | A viewer follows a project risk into readiness and compares an alternative without receiving BOM edit or engineering review controls. |
 
 Existing module suites cover warehouse CRUD, stock arithmetic, concurrent reservations and transfer approvals, duplicate and damaged receipts, CSV validation and rollback, project and warehouse scope, partial dispatch, expiry, readiness, compatibility checks, approval decisions and sparse forecast history.
 
-## Shared integration boundaries
+## Shared workflows
 
-| Integration area | Evidence in this workspace | Pending external verification |
-| --- | --- | --- |
-| Identity and permissions | Scoped JWT claims, denials and development-token isolation | Verify Member 1's issuer, audience and permission mapping against the shared identity service. |
-| Catalog and inventory | Catalog, stock position, transfer, reservation and dispatch behavior on the local data projection | Verify Member 1's catalog and transactional stock APIs. |
-| Audit and dashboard | Local operation history and dashboard quantities reconcile with committed stock and project records | Verify Member 1's shared audit event delivery and summary contracts. |
-| Customers, suppliers, purchasing and sales | Development customer choices, default lead times, outbound ledger inputs and explicit unavailable delivery dates | Verify Member 2's live customer, supplier, purchase-order and sales endpoints and mappings. |
-| Forecasting | Deterministic estimates, sparse-history behavior and scoped risk reporting | External model failure testing applies if an external model service is connected. |
-
-The [Phase 11 handoff](member-3-handoff.md) contains the demo walkthrough and acceptance checks for shared services.
+Goods receipt notes, sales fulfilment, transfers and project dispatch use the same stock service. Corrections use scoped proposals and peer approval. Project readiness reads expected purchase-order deliveries within the same warehouse scope as stock. The browser suite also checks sign-in, read-only access, stock adjustments, commercial screens, and mobile layout.

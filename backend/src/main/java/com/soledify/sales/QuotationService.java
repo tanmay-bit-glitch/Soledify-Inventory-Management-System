@@ -2,11 +2,14 @@ package com.soledify.sales;
 
 import static com.soledify.sales.SalesModels.*;
 
+import com.soledify.audit.AuditEventPublisher;
+import com.soledify.audit.SecurityAuditEvent;
 import com.soledify.export.DocumentExportService;
 import com.soledify.export.DocumentExportService.MetaField;
 import com.soledify.export.DocumentExportService.ReportDocument;
 import com.soledify.export.DocumentExportService.SummaryLine;
 import com.soledify.export.DocumentExportService.TableSpec;
+import com.soledify.warehouse.WarehouseScope;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Timestamp;
@@ -15,6 +18,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -31,11 +35,17 @@ class QuotationService {
     private final JdbcClient db;
     private final DocumentExportService exports;
     private final SalesOrderService salesOrders;
+    private final AuditEventPublisher audit;
 
-    QuotationService(JdbcClient db, DocumentExportService exports, SalesOrderService salesOrders) {
+    QuotationService(
+            JdbcClient db,
+            DocumentExportService exports,
+            SalesOrderService salesOrders,
+            AuditEventPublisher audit) {
         this.db = db;
         this.exports = exports;
         this.salesOrders = salesOrders;
+        this.audit = audit;
     }
 
     private record QuoteHeader(
@@ -102,36 +112,60 @@ class QuotationService {
     );
 
     @Transactional(readOnly = true)
-    List<CatalogVariant> variants(String search, Long warehouseId) {
+    List<CatalogVariant> variants(String search, Long warehouseId, WarehouseScope scope) {
+        if (warehouseId != null) {
+            scope.requireAccess(warehouseId);
+        }
+        String suggestedPriceSql = scope.canViewCost()
+                ? """
+                  COALESCE(
+                      (SELECT ptp.unit_price FROM product_technical_profiles ptp WHERE ptp.variant_id = pv.id LIMIT 1),
+                      (SELECT MAX(pos.unit_cost) FROM warehouse_inventory_positions pos WHERE pos.variant_id = pv.id AND %s),
+                      0.00
+                  ) AS suggested_price,
+                  """.formatted(scope.condition("pos.warehouse_id"))
+                : """
+                  COALESCE(
+                      (SELECT ptp.unit_price FROM product_technical_profiles ptp WHERE ptp.variant_id = pv.id LIMIT 1),
+                      0.00
+                  ) AS suggested_price,
+                  """;
+
+        var params = new HashMap<String, Object>(scope.parameters());
+        params.put("search", search == null ? "" : search.strip());
+        params.put("whId", warehouseId);
+
         return db.sql("""
                 SELECT pv.id, pv.sku, p.name AS product_name, pv.inventory_unit,
-                       COALESCE(
-                           (SELECT ptp.unit_price FROM product_technical_profiles ptp WHERE ptp.variant_id = pv.id LIMIT 1),
-                           (SELECT MAX(pos.unit_cost) FROM warehouse_inventory_positions pos WHERE pos.variant_id = pv.id),
-                           0.00
-                       ) AS suggested_price,
+                """ + suggestedPriceSql + """
                        COALESCE(
                            (SELECT SUM(pos.physical - pos.unavailable - pos.reserved)
                             FROM warehouse_inventory_positions pos
                             WHERE pos.variant_id = pv.id
-                              AND (:whId IS NULL OR pos.warehouse_id = :whId)),
+                              AND (:whId IS NULL OR pos.warehouse_id = :whId)
+                              AND %s),
                            0.000
                        ) AS available_stock
                 FROM product_variants pv
                 JOIN products p ON p.id = pv.product_id
-                WHERE LOCATE(:search, CONCAT_WS(' ', pv.sku, p.name)) > 0
+                JOIN categories c ON c.id = p.category_id
+                WHERE pv.active = TRUE
+                  AND p.active = TRUE
+                  AND c.active = TRUE
+                  AND LOCATE(:search, CONCAT_WS(' ', pv.sku, p.name)) > 0
                 ORDER BY p.name, pv.sku
                 LIMIT 100
-                """)
-                .param("search", search == null ? "" : search.strip())
-                .param("whId", warehouseId)
+                """.formatted(scope.condition("pos.warehouse_id")))
+                .params(params)
                 .query(CatalogVariant.class)
                 .list();
     }
 
     @Transactional(readOnly = true)
-    List<WarehouseOption> warehouses() {
-        return db.sql("SELECT id, code, name FROM warehouses WHERE active = TRUE ORDER BY name, id")
+    List<WarehouseOption> warehouses(WarehouseScope scope) {
+        return db.sql("SELECT id, code, name FROM warehouses WHERE active = TRUE AND "
+                        + scope.condition("id") + " ORDER BY name, id")
+                .params(scope.parameters())
                 .query(WarehouseOption.class).list();
     }
 
@@ -142,17 +176,18 @@ class QuotationService {
     }
 
     @Transactional(readOnly = true)
-    List<Quotation> list(String search, String status, Long customerId) {
-        var params = new HashMap<String, Object>();
+    List<Quotation> list(String search, String status, Long customerId, WarehouseScope scope) {
+        var params = new HashMap<String, Object>(scope.parameters());
         params.put("search", search == null ? "" : search.strip());
         params.put("status", (status == null || status.isBlank()) ? null : status.strip().toUpperCase());
         params.put("customerId", customerId);
         return db.sql(SELECT_HEADER + """
-                WHERE (:status IS NULL OR q.status = :status)
+                WHERE %s
+                  AND (:status IS NULL OR q.status = :status)
                   AND (:customerId IS NULL OR q.customer_id = :customerId)
                   AND LOCATE(:search, CONCAT_WS(' ', q.quote_number, c.code, c.company_name, COALESCE(q.notes, ''))) > 0
                 ORDER BY q.created_at DESC, q.id DESC
-                """)
+                """.formatted(scope.condition("q.warehouse_id")))
                 .params(params)
                 .query(HEADER_MAPPER)
                 .list()
@@ -162,12 +197,16 @@ class QuotationService {
     }
 
     @Transactional(readOnly = true)
-    Quotation get(long id) {
-        return assemble(findHeader(id));
+    Quotation get(long id, WarehouseScope scope) {
+        QuoteHeader header = findHeader(id);
+        requireOptionalWarehouseAccess(scope, header.warehouseId());
+        return assemble(header);
     }
 
     @Transactional
-    Quotation create(QuotationInput input, String actor) {
+    Quotation create(QuotationInput input, WarehouseScope scope) {
+        String actor = scope.actor();
+        requireWritableWarehouseAccess(scope, input.warehouseId());
         requireActiveCustomer(input.customerId());
         requireActiveWarehouse(input.warehouseId());
         validateItems(input.items());
@@ -197,18 +236,31 @@ class QuotationService {
                 .update(key, "id");
 
         long id = key.getKey().longValue();
+        String quoteNumber = String.format("QT-%05d", id);
         db.sql("UPDATE quotations SET quote_number = :num WHERE id = :id")
-                .param("num", String.format("QT-%05d", id))
+                .param("num", quoteNumber)
                 .param("id", id)
                 .update();
 
         insertItems(id, input.items());
+        var meta = new HashMap<String, Object>();
+        meta.put("customerId", input.customerId());
+        meta.put("quoteNumber", quoteNumber);
+        if (input.warehouseId() != null) {
+            meta.put("warehouseId", input.warehouseId());
+        }
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "QUOTATION_CREATED", "QUOTATION", Long.toString(id), "SUCCESS",
+                "Created quotation " + quoteNumber + ".", meta));
         return assemble(findHeader(id));
     }
 
     @Transactional
-    Quotation update(long id, QuotationInput input, String actor) {
+    Quotation update(long id, QuotationInput input, WarehouseScope scope) {
+        String actor = scope.actor();
         QuoteHeader current = lockHeader(id);
+        requireOptionalWarehouseAccess(scope, current.warehouseId());
+        requireWritableWarehouseAccess(scope, input.warehouseId());
         if (current.status() != QuotationStatus.DRAFT) {
             throw conflict("Only DRAFT quotations can be edited.");
         }
@@ -238,39 +290,67 @@ class QuotationService {
 
         db.sql("DELETE FROM quotation_items WHERE quotation_id = :id").param("id", id).update();
         insertItems(id, input.items());
+        var meta = new HashMap<String, Object>();
+        meta.put("quoteNumber", current.quoteNumber());
+        if (input.warehouseId() != null) {
+            meta.put("warehouseId", input.warehouseId());
+        }
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "QUOTATION_UPDATED", "QUOTATION", Long.toString(id), "SUCCESS",
+                "Updated draft quotation " + current.quoteNumber() + ".", meta));
         return assemble(findHeader(id));
     }
 
     @Transactional
-    Quotation send(long id, String actor) {
+    Quotation send(long id, WarehouseScope scope) {
         QuoteHeader current = lockHeader(id);
+        requireOptionalWarehouseAccess(scope, current.warehouseId());
         if (current.status() != QuotationStatus.DRAFT) {
             throw conflict("Only a DRAFT quotation can be sent.");
         }
-        return transition(id, QuotationStatus.SENT, actor);
+        Quotation updated = transition(id, QuotationStatus.SENT, scope.actor());
+        audit.publish(SecurityAuditEvent.of(
+                scope.actor(), "SALES", "QUOTATION_SENT", "QUOTATION", Long.toString(id), "SUCCESS",
+                "Sent quotation " + current.quoteNumber() + ".",
+                current.warehouseId() != null ? Map.of("warehouseId", current.warehouseId()) : Map.of()));
+        return updated;
     }
 
     @Transactional
-    Quotation accept(long id, String actor) {
+    Quotation accept(long id, WarehouseScope scope) {
         QuoteHeader current = lockHeader(id);
+        requireOptionalWarehouseAccess(scope, current.warehouseId());
         if (current.status() != QuotationStatus.SENT) {
             throw conflict("Only a SENT quotation can be accepted.");
         }
-        return transition(id, QuotationStatus.ACCEPTED, actor);
+        Quotation updated = transition(id, QuotationStatus.ACCEPTED, scope.actor());
+        audit.publish(SecurityAuditEvent.of(
+                scope.actor(), "SALES", "QUOTATION_ACCEPTED", "QUOTATION", Long.toString(id), "SUCCESS",
+                "Accepted quotation " + current.quoteNumber() + ".",
+                current.warehouseId() != null ? Map.of("warehouseId", current.warehouseId()) : Map.of()));
+        return updated;
     }
 
     @Transactional
-    Quotation reject(long id, String actor) {
+    Quotation reject(long id, WarehouseScope scope) {
         QuoteHeader current = lockHeader(id);
+        requireOptionalWarehouseAccess(scope, current.warehouseId());
         if (current.status() != QuotationStatus.SENT) {
             throw conflict("Only a SENT quotation can be rejected.");
         }
-        return transition(id, QuotationStatus.REJECTED, actor);
+        Quotation updated = transition(id, QuotationStatus.REJECTED, scope.actor());
+        audit.publish(SecurityAuditEvent.of(
+                scope.actor(), "SALES", "QUOTATION_REJECTED", "QUOTATION", Long.toString(id), "SUCCESS",
+                "Rejected quotation " + current.quoteNumber() + ".",
+                current.warehouseId() != null ? Map.of("warehouseId", current.warehouseId()) : Map.of()));
+        return updated;
     }
 
     @Transactional
-    SalesOrder convertToSalesOrder(long id, ConvertInput convertInput, String actor) {
+    SalesOrder convertToSalesOrder(long id, ConvertInput convertInput, WarehouseScope scope) {
+        String actor = scope.actor();
         QuoteHeader current = lockHeader(id);
+        requireOptionalWarehouseAccess(scope, current.warehouseId());
         if (current.status() != QuotationStatus.ACCEPTED && current.status() != QuotationStatus.SENT) {
             throw conflict("Only SENT or ACCEPTED quotations can be converted to a sales order.");
         }
@@ -280,6 +360,7 @@ class QuotationService {
         if (warehouseId == null) {
             throw badRequest("Select a fulfillment warehouse to convert this quotation into a sales order.");
         }
+        scope.requireAccess(warehouseId);
 
         List<QuoteLine> lines = fetchLines(id);
         List<LineInput> orderLines = lines.stream()
@@ -306,24 +387,28 @@ class QuotationService {
 
         SalesOrder order = salesOrders.createFromQuotation(orderInput, id, actor);
         transition(id, QuotationStatus.CONVERTED, actor);
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "QUOTATION_CONVERTED", "QUOTATION", Long.toString(id), "SUCCESS",
+                "Converted " + current.quoteNumber() + " to " + order.orderNumber() + ".",
+                Map.of("warehouseId", warehouseId, "salesOrderId", order.id(), "orderNumber", order.orderNumber())));
         return order;
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportPdf(long id) {
-        Quotation q = get(id);
+    ResponseEntity<byte[]> exportPdf(long id, WarehouseScope scope) {
+        Quotation q = get(id, scope);
         return exports.pdfResponse(q.quoteNumber() + ".pdf", buildDoc(q), false);
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportExcel(long id) {
-        Quotation q = get(id);
+    ResponseEntity<byte[]> exportExcel(long id, WarehouseScope scope) {
+        Quotation q = get(id, scope);
         return exports.excelResponse(q.quoteNumber() + ".xlsx", q.quoteNumber(), buildDoc(q));
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportRegisterExcel(String search, String status, Long customerId) {
-        var list = list(search, status, customerId);
+    ResponseEntity<byte[]> exportRegisterExcel(String search, String status, Long customerId, WarehouseScope scope) {
+        var list = list(search, status, customerId, scope);
         var rows = new ArrayList<List<Object>>();
         BigDecimal total = BigDecimal.ZERO;
         for (Quotation q : list) {
@@ -439,6 +524,20 @@ class QuotationService {
                 """).param("id", id).query(LINE_MAPPER).list();
     }
 
+    private static void requireOptionalWarehouseAccess(WarehouseScope scope, Long warehouseId) {
+        scope.requireNullableAccess(warehouseId, "Quotation not found.");
+    }
+
+    private static void requireWritableWarehouseAccess(WarehouseScope scope, Long warehouseId) {
+        if (warehouseId != null) {
+            scope.requireAccess(warehouseId);
+        } else if (!scope.all()) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Select an assigned warehouse (unassigned quotations require warehouse.all).");
+        }
+    }
+
     private QuoteHeader findHeader(long id) {
         return db.sql(SELECT_HEADER + " WHERE q.id = :id")
                 .param("id", id).query(HEADER_MAPPER).optional()
@@ -476,10 +575,19 @@ class QuotationService {
             if (!seen.add(item.variantId())) {
                 throw badRequest("Each product variant can only appear once in a quotation.");
             }
-            Integer count = db.sql("SELECT COUNT(*) FROM product_variants WHERE id = :id")
-                    .param("id", item.variantId()).query(Integer.class).single();
-            if (count == 0) {
-                throw badRequest("Product variant " + item.variantId() + " does not exist.");
+            Boolean active = db.sql("""
+                    SELECT (pv.active AND p.active AND c.active)
+                    FROM product_variants pv
+                    JOIN products p ON p.id = pv.product_id
+                    JOIN categories c ON c.id = p.category_id
+                    WHERE pv.id = :id
+                    """)
+                    .param("id", item.variantId())
+                    .query(Boolean.class)
+                    .optional()
+                    .orElseThrow(() -> badRequest("Product variant " + item.variantId() + " does not exist."));
+            if (!Boolean.TRUE.equals(active)) {
+                throw conflict("Product variant " + item.variantId() + " is deactivated and cannot be quoted.");
             }
         }
     }

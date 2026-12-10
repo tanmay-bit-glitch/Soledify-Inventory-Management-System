@@ -27,6 +27,21 @@ test('readiness shows scoped supply and critical uncovered quantities', async ({
   });
   expect(held.status()).toBe(201);
 
+  const suppliers = await request.get('/api/suppliers', { headers });
+  const supplier = (await suppliers.json()).find((item: {status: string}) => item.status === 'ACTIVE');
+  const expectedDate = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+  const orderResponse = await request.post('/api/purchase-orders', { headers, data: {
+    supplierId: supplier.id, warehouseId: position.warehouseId, expectedDeliveryDate: expectedDate,
+    items: [{ variantId: variant.variantId, quantity: 8, unitPrice: 100 }],
+  } });
+  expect(orderResponse.status()).toBe(201);
+  const order = await orderResponse.json();
+  const purchasePath = '/api/purchase-orders/' + order.id;
+  expect((await request.post(purchasePath + '/submit', { headers })).status()).toBe(200);
+  expect((await request.post(purchasePath + '/approve', {
+    headers: { Authorization: 'Bearer ' + process.env.WAREHOUSE_E2E_APPROVER_TOKEN },
+  })).status()).toBe(200);
+
   await page.goto('/projects/' + project.id);
   await page.getByLabel('Access token').fill(token);
   await page.getByRole('button', { name: 'Open workspace' }).click();
@@ -40,5 +55,8 @@ test('readiness shows scoped supply and critical uncovered quantities', async ({
   await row.getByRole('button', { name: 'View supply' }).click();
   await expect(page.getByRole('columnheader', { name: 'Forecast incoming' })).toBeVisible();
   await expect(page.getByText('DEMO-PV550-ALT', { exact: true })).toBeVisible();
-  await expect(page.getByText(/Procurement delivery data is unavailable/)).toBeVisible();
+  const delivery = page.getByRole('row').filter({ hasText: 'PO-' + order.id });
+  await expect(delivery.getByText(expectedDate, { exact: true })).toBeVisible();
+  await expect(delivery.getByText('8 each', { exact: true })).toBeVisible();
+  await expect(summary.getByText('40%')).toBeVisible();
 });

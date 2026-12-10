@@ -29,7 +29,7 @@ public class ProjectController {
 
     record Input(@NotBlank @Pattern(regexp="[a-zA-Z0-9][a-zA-Z0-9_-]{0,23}") String code,
             @NotBlank @Size(max=160) String name, @NotBlank @Size(max=240) String site,
-            @NotBlank @Size(max=160) String managerSubject, @NotBlank @Size(max=120) String managerName,
+            @Size(max=160) String managerSubject, @Size(max=120) String managerName,
             @Size(max=120) String customerRef, @NotNull @Positive @Digits(integer=11,fraction=3) BigDecimal capacity,
             @NotNull Unit capacityUnit, @NotNull LocalDate startDate, @NotNull LocalDate deadline,
             @NotNull Status status, @PositiveOrZero Long version) {}
@@ -57,13 +57,17 @@ public class ProjectController {
         this.readiness = readiness;
     }
 
-    record Access(boolean global, boolean manage, String actor, List<Long> ids) {
+    record Access(boolean global, boolean manage, boolean create, String actor, List<Long> ids) {
+        Access(boolean global, boolean manage, String actor, List<Long> ids) {
+            this(global, manage, false, actor, ids);
+        }
         static Access from(JwtAuthenticationToken auth) {
             var authorities = auth.getAuthorities().stream().map(a -> a.getAuthority()).toList();
             Object claim = auth.getToken().getClaims().get("project_ids");
             List<Long> ids = claim instanceof List<?> values ? values.stream()
                     .filter(v -> v instanceof Long || v instanceof Integer).map(v -> ((Number)v).longValue()).toList() : List.of();
-            return new Access(authorities.contains("project.all"), authorities.contains("project.manage"), auth.getName(), ids);
+            return new Access(authorities.contains("project.all"), authorities.contains("project.manage"),
+                    authorities.contains("project.create"), auth.getName(), ids);
         }
         String filter() {
             if (global) return "1=1";
@@ -95,7 +99,7 @@ public class ProjectController {
         return db.sql("SELECT COUNT(*), COUNT(CASE WHEN " + OPEN + " THEN 1 END), COUNT(CASE WHEN status='COMPLETED' THEN 1 END)"
                 + " FROM projects WHERE " + access.filter()).params(access.params())
                 .query((r,i) -> new Overview(r.getLong(1), r.getLong(2), r.getLong(3), pending, materialCounts, deadlines,
-                        access.manage && access.global, access.manage)).single();
+                        access.create, access.manage)).single();
     }
 
     @GetMapping("/customers")
@@ -150,14 +154,15 @@ public class ProjectController {
     @Transactional
     ResponseEntity<Project> create(JwtAuthenticationToken auth, @Valid @RequestBody Input input) {
         var access = Access.from(auth);
-        if (!access.global) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Creating a project requires global project access.");
+        if (!access.create) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Creating a project requires the project.create permission.");
+        var params = parameters(input,null,access);
         var key = new GeneratedKeyHolder();
         try {
             db.sql("""
                     INSERT INTO projects (code,name,site,manager_subject,manager_name,customer_ref,customer_name,
                         capacity,capacity_unit,start_date,deadline,status)
                     VALUES (:code,:name,:site,:manager,:managerName,:customer,:customerName,:capacity,:unit,:start,:deadline,:status)
-                    """).params(parameters(input,null)).update(key,"id");
+                    """).params(params).update(key,"id");
         } catch (DuplicateKeyException error) { throw duplicateCode(); }
         long id = key.getKey().longValue();
         audit(id,access.actor,"Created project.");
@@ -171,6 +176,7 @@ public class ProjectController {
         var old = find(access,id,true);
         if (input.version == null) throw invalid("The current version is required.");
         if (input.version != old.version) throw new ResponseStatusException(HttpStatus.CONFLICT,"Project changed. Reload before editing.");
+        var params = parameters(input,old,access);
         if (!access.global && !access.ids.contains(id) && !access.actor.equals(input.managerSubject.strip()))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Manager reassignment requires explicit project access.");
         try {
@@ -178,7 +184,7 @@ public class ProjectController {
                     UPDATE projects SET code=:code,name=:name,site=:site,manager_subject=:manager,manager_name=:managerName,
                         customer_ref=:customer,customer_name=:customerName,capacity=:capacity,capacity_unit=:unit,
                         start_date=:start,deadline=:deadline,status=:status,version=version+1 WHERE id=:id
-                    """).params(parameters(input,old)).param("id",id).update();
+                    """).params(params).param("id",id).update();
         } catch (DuplicateKeyException error) { throw duplicateCode(); }
         if (input.status == Status.CANCELLED && old.status != Status.CANCELLED) {
             reservations.cancelProject(id,access.actor);
@@ -187,10 +193,37 @@ public class ProjectController {
         return find(access,id,false);
     }
 
-    private Map<String,Object> parameters(Input input, Project old) {
+    private Map<String,Object> parameters(Input input, Project old, Access access) {
         if (input.deadline.isBefore(input.startDate)) throw invalid("The deadline must be on or after the start date.");
         if (input.status == Status.MATERIAL_READY && (old == null || !readiness.isReady(old.id())))
             throw invalid("Material Ready requires a BOM with every outstanding quantity reserved.");
+        String managerSubject;
+        String managerName;
+        if (old != null) {
+            if (input.managerSubject == null || input.managerSubject.isBlank()) throw invalid("Manager user ID is required.");
+            if (input.managerName == null || input.managerName.isBlank()) throw invalid("Manager display name is required.");
+            managerSubject = input.managerSubject.strip();
+            managerName = input.managerName.strip();
+        } else {
+            managerSubject = input.managerSubject == null || input.managerSubject.isBlank()
+                    ? access.actor
+                    : input.managerSubject.strip();
+            if (!access.global && !access.actor.equals(managerSubject)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                        "Assigning another project manager requires global project access.");
+            }
+            if (input.managerName != null && !input.managerName.isBlank()) {
+                managerName = input.managerName.strip();
+            } else if (managerSubject.equals(access.actor)) {
+                managerName = db.sql("SELECT display_name FROM users WHERE subject = :subject")
+                        .param("subject", access.actor).query(String.class).optional()
+                        .filter(name -> !name.isBlank())
+                        .orElse(access.actor);
+                if (managerName.length() > 120) managerName = managerName.substring(0, 120);
+            } else {
+                throw invalid("Manager display name is required.");
+            }
+        }
         String ref = input.customerRef == null || input.customerRef.isBlank() ? null : input.customerRef.strip();
         String customerName = null;
         if (ref != null) {
@@ -201,8 +234,8 @@ public class ProjectController {
         p.put("code",input.code.toUpperCase(Locale.ROOT));
         p.put("name",input.name.strip());
         p.put("site",input.site.strip());
-        p.put("manager",input.managerSubject.strip());
-        p.put("managerName",input.managerName.strip());
+        p.put("manager",managerSubject);
+        p.put("managerName",managerName);
         p.put("customer",ref);
         p.put("customerName",customerName);
         p.put("capacity",input.capacity);

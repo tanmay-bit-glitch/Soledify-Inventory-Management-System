@@ -58,7 +58,7 @@ async function api(method, urlPath, token, body = undefined) {
 }
 
 const ALL_M2 = [
-  'warehouse.read', 'warehouse.all',
+  'warehouse.read', 'warehouse.all', 'inventory.cost.read',
   'supplier.read', 'supplier.manage',
   'purchase_order.read', 'purchase_order.manage', 'purchase_order.approve',
   'grn.read', 'grn.manage',
@@ -70,6 +70,7 @@ const ALL_M2 = [
 ];
 
 const READ_ONLY_M2 = [
+  'warehouse.read', 'warehouse.all', 'inventory.cost.read',
   'supplier.read', 'purchase_order.read', 'grn.read',
   'customer.read', 'quotation.read', 'sales_order.read', 'analytics.read',
 ];

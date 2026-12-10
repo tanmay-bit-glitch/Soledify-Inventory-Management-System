@@ -7,10 +7,12 @@ import com.soledify.export.DocumentExportService.MetaField;
 import com.soledify.export.DocumentExportService.ReportDocument;
 import com.soledify.export.DocumentExportService.SummaryLine;
 import com.soledify.export.DocumentExportService.TableSpec;
+import com.soledify.warehouse.WarehouseScope;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -31,15 +33,25 @@ class AnalyticsService {
     record WarehouseOption(long id, String code, String name) {}
 
     @Transactional(readOnly = true)
-    List<WarehouseOption> warehouses() {
-        return db.sql("SELECT id, code, name FROM warehouses WHERE active = TRUE ORDER BY name, id")
+    List<WarehouseOption> warehouses(WarehouseScope scope) {
+        return db.sql("SELECT id, code, name FROM warehouses WHERE active = TRUE AND "
+                        + scope.condition("id") + " ORDER BY name, id")
+                .params(scope.parameters())
                 .query(WarehouseOption.class).list();
     }
 
     @Transactional(readOnly = true)
-    AnalyticsOverview overview(int periodDays, Long warehouseId) {
+    AnalyticsOverview overview(int periodDays, Long warehouseId, WarehouseScope scope) {
+        if (warehouseId != null) {
+            scope.requireAccess(warehouseId);
+        }
+        boolean includeCost = scope.canViewCost();
         int days = Math.max(1, Math.min(365, periodDays));
         LocalDate startDate = LocalDate.now().minusDays(days);
+
+        var scopedParams = new HashMap<String, Object>(scope.parameters());
+        scopedParams.put("startDate", startDate);
+        scopedParams.put("whId", warehouseId);
 
         record SalesSummaryRow(long orderCount, BigDecimal revenue, long fulfilledCount) {}
         SalesSummaryRow sales = db.sql("""
@@ -50,9 +62,9 @@ class AnalyticsService {
                 WHERE status <> 'CANCELLED'
                   AND order_date >= :startDate
                   AND (:whId IS NULL OR warehouse_id = :whId)
-                """)
-                .param("startDate", startDate)
-                .param("whId", warehouseId)
+                  AND %s
+                """.formatted(scope.condition("warehouse_id")))
+                .params(scopedParams)
                 .query(SalesSummaryRow.class)
                 .single();
 
@@ -71,9 +83,9 @@ class AnalyticsService {
                 FROM quotations
                 WHERE DATE(created_at) >= :startDate
                   AND (:whId IS NULL OR warehouse_id = :whId)
-                """)
-                .param("startDate", startDate)
-                .param("whId", warehouseId)
+                  AND %s
+                """.formatted(scope.condition("warehouse_id")))
+                .params(scopedParams)
                 .query(QuoteSummaryRow.class)
                 .single();
 
@@ -88,16 +100,17 @@ class AnalyticsService {
                 WHERE status IN ('APPROVED','PARTIALLY_RECEIVED','RECEIVED')
                   AND DATE(created_at) >= :startDate
                   AND (:whId IS NULL OR warehouse_id = :whId)
-                """)
-                .param("startDate", startDate)
-                .param("whId", warehouseId)
+                  AND %s
+                """.formatted(scope.condition("warehouse_id")))
+                .params(scopedParams)
                 .query(BigDecimal.class)
                 .single();
 
         record InvSummaryRow(BigDecimal totalValue, BigDecimal physical, BigDecimal available,
                              BigDecimal reserved, BigDecimal incoming, long lowStock) {}
+        String totalValueExpr = includeCost ? "COALESCE(SUM(physical * unit_cost), 0)" : "NULL";
         InvSummaryRow inv = db.sql("""
-                SELECT COALESCE(SUM(physical * unit_cost), 0) AS total_value,
+                SELECT %s AS total_value,
                        COALESCE(SUM(physical), 0) AS physical,
                        COALESCE(SUM(physical - unavailable - reserved), 0) AS available,
                        COALESCE(SUM(reserved), 0) AS reserved,
@@ -105,8 +118,9 @@ class AnalyticsService {
                        COUNT(CASE WHEN (physical - unavailable - reserved) <= reorder_level THEN 1 END) AS low_stock
                 FROM warehouse_inventory_positions
                 WHERE (:whId IS NULL OR warehouse_id = :whId)
-                """)
-                .param("whId", warehouseId)
+                  AND %s
+                """.formatted(totalValueExpr, scope.condition("warehouse_id")))
+                .params(scopedParams)
                 .query(InvSummaryRow.class)
                 .single();
 
@@ -115,31 +129,51 @@ class AnalyticsService {
                 FROM sales_orders
                 WHERE order_date >= :startDate
                   AND (:whId IS NULL OR warehouse_id = :whId)
+                  AND %s
                 GROUP BY status
                 ORDER BY value DESC
-                """).param("startDate", startDate).param("whId", warehouseId).query(NamedMetric.class).list();
+                """.formatted(scope.condition("warehouse_id")))
+                .params(scopedParams).query(NamedMetric.class).list();
 
+        String categoryValueExpr = includeCost ? "COALESCE(SUM(pos.physical * pos.unit_cost), 0)" : "NULL";
+        String categoryOrderExpr = includeCost ? "value DESC, label" : "count DESC, label";
         var invByCategory = db.sql("""
                 SELECT c.name AS label, COUNT(DISTINCT pos.variant_id) AS count,
-                       COALESCE(SUM(pos.physical * pos.unit_cost), 0) AS value
+                       %s AS value
                 FROM warehouse_inventory_positions pos
                 JOIN product_variants pv ON pv.id = pos.variant_id
                 JOIN products p ON p.id = pv.product_id
                 JOIN categories c ON c.id = p.category_id
                 WHERE (:whId IS NULL OR pos.warehouse_id = :whId)
+                  AND %s
                 GROUP BY c.id, c.name
-                ORDER BY value DESC
-                """).param("whId", warehouseId).query(NamedMetric.class).list();
+                ORDER BY %s
+                """.formatted(categoryValueExpr, scope.condition("pos.warehouse_id"), categoryOrderExpr))
+                .params(scopedParams)
+                .query((r, i) -> new NamedMetric(
+                        r.getString("label"),
+                        r.getLong("count"),
+                        includeCost ? r.getBigDecimal("value") : null))
+                .list();
 
+        String whValueExpr = includeCost ? "COALESCE(SUM(pos.physical * pos.unit_cost), 0)" : "NULL";
+        String whOrderExpr = includeCost ? "value DESC, label" : "count DESC, label";
         var invByWarehouse = db.sql("""
                 SELECT w.name AS label, COUNT(DISTINCT pos.variant_id) AS count,
-                       COALESCE(SUM(pos.physical * pos.unit_cost), 0) AS value
+                       %s AS value
                 FROM warehouses w
                 LEFT JOIN warehouse_inventory_positions pos ON pos.warehouse_id = w.id
                 WHERE w.active = TRUE AND (:whId IS NULL OR w.id = :whId)
+                  AND %s
                 GROUP BY w.id, w.name
-                ORDER BY value DESC
-                """).param("whId", warehouseId).query(NamedMetric.class).list();
+                ORDER BY %s
+                """.formatted(whValueExpr, scope.condition("w.id"), whOrderExpr))
+                .params(scopedParams)
+                .query((r, i) -> new NamedMetric(
+                        r.getString("label"),
+                        r.getLong("count"),
+                        includeCost ? r.getBigDecimal("value") : null))
+                .list();
 
         var movementBreakdown = db.sql("""
                 SELECT m.movement_type AS label, COUNT(*) AS count, COALESCE(SUM(ABS(m.quantity_delta)), 0) AS value
@@ -147,9 +181,11 @@ class AnalyticsService {
                 JOIN warehouse_inventory_positions pos ON pos.id = m.position_id
                 WHERE DATE(m.occurred_at) >= :startDate
                   AND (:whId IS NULL OR pos.warehouse_id = :whId)
+                  AND %s
                 GROUP BY m.movement_type
                 ORDER BY count DESC
-                """).param("startDate", startDate).param("whId", warehouseId).query(NamedMetric.class).list();
+                """.formatted(scope.condition("pos.warehouse_id")))
+                .params(scopedParams).query(NamedMetric.class).list();
 
         var topProducts = db.sql("""
                 SELECT pv.id AS variant_id, pv.sku, p.name AS material,
@@ -162,10 +198,12 @@ class AnalyticsService {
                 WHERE so.status <> 'CANCELLED'
                   AND so.order_date >= :startDate
                   AND (:whId IS NULL OR so.warehouse_id = :whId)
+                  AND %s
                 GROUP BY pv.id, pv.sku, p.name
                 ORDER BY revenue DESC
                 LIMIT 10
-                """).param("startDate", startDate).param("whId", warehouseId).query(TopProductMetric.class).list();
+                """.formatted(scope.condition("so.warehouse_id")))
+                .params(scopedParams).query(TopProductMetric.class).list();
 
         var topCustomers = db.sql("""
                 SELECT c.id AS customer_id, c.code, c.company_name,
@@ -176,10 +214,12 @@ class AnalyticsService {
                 WHERE so.status <> 'CANCELLED'
                   AND so.order_date >= :startDate
                   AND (:whId IS NULL OR so.warehouse_id = :whId)
+                  AND %s
                 GROUP BY c.id, c.code, c.company_name
                 ORDER BY revenue DESC
                 LIMIT 10
-                """).param("startDate", startDate).param("whId", warehouseId).query(TopCustomerMetric.class).list();
+                """.formatted(scope.condition("so.warehouse_id")))
+                .params(scopedParams).query(TopCustomerMetric.class).list();
 
         var salesTrend = db.sql("""
                 SELECT order_date AS date, COUNT(*) AS order_count, COALESCE(SUM(total_amount), 0) AS revenue
@@ -187,9 +227,11 @@ class AnalyticsService {
                 WHERE status <> 'CANCELLED'
                   AND order_date >= :startDate
                   AND (:whId IS NULL OR warehouse_id = :whId)
+                  AND %s
                 GROUP BY order_date
                 ORDER BY order_date ASC
-                """).param("startDate", startDate).param("whId", warehouseId)
+                """.formatted(scope.condition("warehouse_id")))
+                .params(scopedParams)
                 .query((r, i) -> new TrendPoint(
                         r.getDate("date").toLocalDate(),
                         r.getLong("order_count"),
@@ -207,7 +249,7 @@ class AnalyticsService {
                 quoteConvRate,
                 fulfillmentRate,
                 procurementSpend.setScale(2, RoundingMode.HALF_UP),
-                inv.totalValue().setScale(2, RoundingMode.HALF_UP),
+                includeCost && inv.totalValue() != null ? inv.totalValue().setScale(2, RoundingMode.HALF_UP) : null,
                 inv.physical(),
                 inv.available(),
                 inv.reserved(),
@@ -224,16 +266,17 @@ class AnalyticsService {
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportPdf(int days, Long warehouseId) {
-        return exports.pdfResponse("sales-inventory-analytics.pdf", buildDoc(overview(days, warehouseId)), true);
+    ResponseEntity<byte[]> exportPdf(int days, Long warehouseId, WarehouseScope scope) {
+        return exports.pdfResponse("sales-inventory-analytics.pdf", buildDoc(overview(days, warehouseId, scope)), true);
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportExcel(int days, Long warehouseId) {
-        return exports.excelResponse("sales-inventory-analytics.xlsx", "Analytics Summary", buildDoc(overview(days, warehouseId)));
+    ResponseEntity<byte[]> exportExcel(int days, Long warehouseId, WarehouseScope scope) {
+        return exports.excelResponse("sales-inventory-analytics.xlsx", "Analytics Summary", buildDoc(overview(days, warehouseId, scope)));
     }
 
     private ReportDocument buildDoc(AnalyticsOverview a) {
+        boolean includeCost = a.totalInventoryValue() != null;
         var meta = List.of(
                 new MetaField("Period", "Last " + a.periodDays() + " days"),
                 new MetaField("Sales Revenue (INR)", a.totalSalesRevenue().toPlainString()),
@@ -241,15 +284,17 @@ class AnalyticsService {
                 new MetaField("Average Order Value", a.averageOrderValue().toPlainString()),
                 new MetaField("Quote Conversion", a.quoteConversionRate() + "%"),
                 new MetaField("Fulfillment Rate", a.fulfillmentRate() + "%"),
-                new MetaField("Inventory Valuation (INR)", a.totalInventoryValue().toPlainString()),
+                new MetaField("Inventory Valuation (INR)", includeCost ? a.totalInventoryValue().toPlainString() : "Restricted"),
                 new MetaField("Procurement Spend (INR)", a.procurementSpend().toPlainString())
         );
         var rows = new ArrayList<List<Object>>();
         for (NamedMetric cat : a.inventoryByCategory()) {
-            rows.add(List.of("Inventory Category", cat.label(), cat.count(), cat.value()));
+            rows.add(List.of("Inventory Category", cat.label(), cat.count(),
+                    includeCost && cat.value() != null ? cat.value() : "Restricted"));
         }
         for (NamedMetric wh : a.inventoryByWarehouse()) {
-            rows.add(List.of("Warehouse Stock", wh.label(), wh.count(), wh.value()));
+            rows.add(List.of("Warehouse Stock", wh.label(), wh.count(),
+                    includeCost && wh.value() != null ? wh.value() : "Restricted"));
         }
         for (TopProductMetric tp : a.topProducts()) {
             rows.add(List.of("Top Product Sales", tp.sku() + " · " + tp.material(), tp.unitsSold(), tp.revenue()));
@@ -257,15 +302,17 @@ class AnalyticsService {
         for (TopCustomerMetric tc : a.topCustomers()) {
             rows.add(List.of("Top Customer", tc.companyName() + " (" + tc.code() + ")", tc.orderCount(), tc.revenue()));
         }
+        var summaryLines = new ArrayList<SummaryLine>();
+        summaryLines.add(new SummaryLine("Total Sales Revenue (INR)", a.totalSalesRevenue().toPlainString()));
+        if (includeCost) {
+            summaryLines.add(new SummaryLine("Total Inventory Valuation (INR)", a.totalInventoryValue().toPlainString()));
+        }
         return new ReportDocument(
                 "Sales & Inventory Analytics Report",
                 "Executive revenue, valuation, and movement summary",
                 meta,
                 new TableSpec(List.of("Dimension", "Name", "Count / Qty", "Value (INR)"), rows),
-                List.of(
-                        new SummaryLine("Total Sales Revenue (INR)", a.totalSalesRevenue().toPlainString()),
-                        new SummaryLine("Total Inventory Valuation (INR)", a.totalInventoryValue().toPlainString())
-                ),
+                summaryLines,
                 null
         );
     }

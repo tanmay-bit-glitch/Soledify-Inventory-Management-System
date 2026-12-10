@@ -14,6 +14,8 @@ import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -26,17 +28,19 @@ class PortalService {
 
     private final JdbcClient db;
     private final DocumentExportService exports;
+    private final boolean devProfile;
 
-    PortalService(JdbcClient db, DocumentExportService exports) {
+    PortalService(JdbcClient db, DocumentExportService exports, Environment environment) {
         this.db = db;
         this.exports = exports;
+        this.devProfile = environment.acceptsProfiles(Profiles.of("dev"));
     }
 
     // ---------------- SUPPLIER PORTAL ----------------
 
     @Transactional(readOnly = true)
-    SupplierDashboard supplierDashboard(Long requestedSupplierId, Long claimSupplierId) {
-        long supplierId = resolveSupplierId(requestedSupplierId, claimSupplierId);
+    SupplierDashboard supplierDashboard(Long requestedSupplierId, Long claimSupplierId, boolean allowPreview) {
+        long supplierId = resolveSupplierId(requestedSupplierId, claimSupplierId, allowPreview);
         List<PartnerOption> options = claimSupplierId != null
                 ? db.sql("SELECT id, CONCAT('SUP-', id) AS code, company_name AS name FROM suppliers WHERE id = :id")
                         .param("id", claimSupplierId).query(PartnerOption.class).list()
@@ -142,8 +146,8 @@ class PortalService {
     }
 
     @Transactional
-    SupplierPo acknowledgePo(long poId, Long requestedSupplierId, Long claimSupplierId, AcknowledgeInput input, String actor) {
-        long supplierId = resolveSupplierId(requestedSupplierId, claimSupplierId);
+    SupplierPo acknowledgePo(long poId, Long requestedSupplierId, Long claimSupplierId, boolean allowPreview, AcknowledgeInput input, String actor) {
+        long supplierId = resolveSupplierId(requestedSupplierId, claimSupplierId, allowPreview);
         record PoScope(long id, long supplierId, String status) {}
         PoScope po = db.sql("SELECT id, supplier_id, status FROM purchase_orders WHERE id = :id FOR UPDATE")
                 .param("id", poId).query(PoScope.class).optional()
@@ -173,15 +177,15 @@ class PortalService {
         String msg = "Promised delivery " + input.promisedDeliveryDate() + (note == null ? "" : " · " + note);
         logInteraction("SUPPLIER", supplierId, "PURCHASE_ORDER", poId, "PO_ACKNOWLEDGED", msg, actor);
 
-        return supplierDashboard(supplierId, claimSupplierId).purchaseOrders().stream()
+        return supplierDashboard(supplierId, claimSupplierId, allowPreview).purchaseOrders().stream()
                 .filter(p -> p.id() == poId)
                 .findFirst()
                 .orElseThrow(() -> notFound("Purchase order not found."));
     }
 
     @Transactional
-    PortalInteraction postSupplierMessage(long poId, Long requestedSupplierId, Long claimSupplierId, MessageInput input, String actor) {
-        long supplierId = resolveSupplierId(requestedSupplierId, claimSupplierId);
+    PortalInteraction postSupplierMessage(long poId, Long requestedSupplierId, Long claimSupplierId, boolean allowPreview, MessageInput input, String actor) {
+        long supplierId = resolveSupplierId(requestedSupplierId, claimSupplierId, allowPreview);
         Long poSupplier = db.sql("SELECT supplier_id FROM purchase_orders WHERE id = :id")
                 .param("id", poId).query(Long.class).optional()
                 .orElseThrow(() -> notFound("Purchase order not found."));
@@ -196,9 +200,9 @@ class PortalService {
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportSupplierPoPdf(long poId, Long requestedSupplierId, Long claimSupplierId) {
-        long supplierId = resolveSupplierId(requestedSupplierId, claimSupplierId);
-        SupplierDashboard dash = supplierDashboard(supplierId, claimSupplierId);
+    ResponseEntity<byte[]> exportSupplierPoPdf(long poId, Long requestedSupplierId, Long claimSupplierId, boolean allowPreview) {
+        long supplierId = resolveSupplierId(requestedSupplierId, claimSupplierId, allowPreview);
+        SupplierDashboard dash = supplierDashboard(supplierId, claimSupplierId, allowPreview);
         SupplierPo po = dash.purchaseOrders().stream()
                 .filter(p -> p.id() == poId)
                 .findFirst()
@@ -226,8 +230,8 @@ class PortalService {
     // ---------------- CUSTOMER PORTAL ----------------
 
     @Transactional(readOnly = true)
-    CustomerDashboard customerDashboard(Long requestedCustomerId, Long claimCustomerId) {
-        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId);
+    CustomerDashboard customerDashboard(Long requestedCustomerId, Long claimCustomerId, boolean allowPreview) {
+        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId, allowPreview);
         List<PartnerOption> options = claimCustomerId != null
                 ? db.sql("SELECT id, code, company_name AS name FROM customers WHERE id = :id")
                         .param("id", claimCustomerId).query(PartnerOption.class).list()
@@ -316,9 +320,9 @@ class PortalService {
     }
 
     @Transactional
-    CustomerQuotation respondToQuotation(long quoteId, Long requestedCustomerId, Long claimCustomerId,
+    CustomerQuotation respondToQuotation(long quoteId, Long requestedCustomerId, Long claimCustomerId, boolean allowPreview,
                                            QuoteResponseInput input, String actor) {
-        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId);
+        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId, allowPreview);
         record QState(long id, long customerId, String quoteNumber, String status) {}
         QState q = db.sql("SELECT id, customer_id, quote_number, status FROM quotations WHERE id = :id FOR UPDATE")
                 .param("id", quoteId).query(QState.class).optional()
@@ -339,16 +343,16 @@ class PortalService {
                 Boolean.TRUE.equals(input.accept()) ? "QUOTE_ACCEPTED" : "QUOTE_REJECTED",
                 q.quoteNumber() + " marked " + nextStatus + note, actor);
 
-        return customerDashboard(customerId, claimCustomerId).quotations().stream()
+        return customerDashboard(customerId, claimCustomerId, allowPreview).quotations().stream()
                 .filter(item -> item.id() == quoteId)
                 .findFirst()
                 .orElseThrow(() -> notFound("Quotation not found."));
     }
 
     @Transactional
-    PortalInteraction submitOrderInquiry(long orderId, Long requestedCustomerId, Long claimCustomerId,
+    PortalInteraction submitOrderInquiry(long orderId, Long requestedCustomerId, Long claimCustomerId, boolean allowPreview,
                                            MessageInput input, String actor) {
-        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId);
+        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId, allowPreview);
         record OState(long id, long customerId, String orderNumber) {}
         OState order = db.sql("SELECT id, customer_id, order_number FROM sales_orders WHERE id = :id")
                 .param("id", orderId).query(OState.class).optional()
@@ -362,9 +366,9 @@ class PortalService {
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportCustomerQuotationPdf(long quoteId, Long requestedCustomerId, Long claimCustomerId) {
-        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId);
-        CustomerDashboard dash = customerDashboard(customerId, claimCustomerId);
+    ResponseEntity<byte[]> exportCustomerQuotationPdf(long quoteId, Long requestedCustomerId, Long claimCustomerId, boolean allowPreview) {
+        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId, allowPreview);
+        CustomerDashboard dash = customerDashboard(customerId, claimCustomerId, allowPreview);
         CustomerQuotation q = dash.quotations().stream()
                 .filter(item -> item.id() == quoteId).findFirst()
                 .orElseThrow(() -> notFound("Quotation not found for this customer."));
@@ -389,9 +393,9 @@ class PortalService {
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportCustomerOrderPdf(long orderId, Long requestedCustomerId, Long claimCustomerId) {
-        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId);
-        CustomerDashboard dash = customerDashboard(customerId, claimCustomerId);
+    ResponseEntity<byte[]> exportCustomerOrderPdf(long orderId, Long requestedCustomerId, Long claimCustomerId, boolean allowPreview) {
+        long customerId = resolveCustomerId(requestedCustomerId, claimCustomerId, allowPreview);
+        CustomerDashboard dash = customerDashboard(customerId, claimCustomerId, allowPreview);
         CustomerSalesOrder o = dash.salesOrders().stream()
                 .filter(item -> item.id() == orderId).findFirst()
                 .orElseThrow(() -> notFound("Sales order not found for this customer."));
@@ -415,12 +419,15 @@ class PortalService {
         return exports.pdfResponse("customer-" + o.orderNumber() + ".pdf", doc, false);
     }
 
-    private long resolveSupplierId(Long requestedId, Long claimId) {
+    private long resolveSupplierId(Long requestedId, Long claimId, boolean allowPreview) {
         if (claimId != null) {
             if (requestedId != null && !requestedId.equals(claimId)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Portal token is scoped to supplier #" + claimId + ".");
             }
             return claimId;
+        }
+        if (!(devProfile && allowPreview)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Supplier portal access requires a scoped supplier_id claim.");
         }
         if (requestedId != null) return requestedId;
         return db.sql("SELECT id FROM suppliers WHERE status = 'ACTIVE' ORDER BY id LIMIT 1")
@@ -428,12 +435,15 @@ class PortalService {
                 .orElseThrow(() -> notFound("No active suppliers available."));
     }
 
-    private long resolveCustomerId(Long requestedId, Long claimId) {
+    private long resolveCustomerId(Long requestedId, Long claimId, boolean allowPreview) {
         if (claimId != null) {
             if (requestedId != null && !requestedId.equals(claimId)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Portal token is scoped to customer #" + claimId + ".");
             }
             return claimId;
+        }
+        if (!(devProfile && allowPreview)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Customer portal access requires a scoped customer_id claim.");
         }
         if (requestedId != null) return requestedId;
         return db.sql("SELECT id FROM customers WHERE status = 'ACTIVE' ORDER BY id LIMIT 1")

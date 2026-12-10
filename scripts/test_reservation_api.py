@@ -8,7 +8,7 @@ from uuid import uuid4
 from test_project_api import access
 from test_warehouse_api import call
 
-PERMISSIONS = ("project.all", "project.manage", "bom.manage", "reservation.create", "reservation.release",
+PERMISSIONS = ("project.all", "project.manage", "project.create", "bom.manage", "reservation.create", "reservation.release",
                "warehouse.all", "warehouse.manage", "transfer.create", "transfer.approve")
 
 
@@ -110,9 +110,10 @@ class ReservationApi(unittest.TestCase):
         self.assertEqual(status,201,data)
         transfer_id = data["transfer"]["id"]
         self.assertEqual(call("POST",f"/api/transfers/{transfer_id}/submit",self.manager)[0],200)
+        checker = access("warehouse.read", "warehouse.all", "transfer.approve", subject="reservation-transfer-checker")
         with ThreadPoolExecutor(max_workers=2) as pool:
             reserve = pool.submit(self.write,"POST",base,dict(bomItemId=item,positionId=position["id"],quantity=amount))
-            approve = pool.submit(call,"POST",f"/api/transfers/{transfer_id}/approve",self.manager)
+            approve = pool.submit(call,"POST",f"/api/transfers/{transfer_id}/approve",checker)
             a, b = reserve.result(), approve.result()
         self.assertIn((a[0],b[0]),[(201,409),(409,200)],(a,b))
         self.assertEqual(call("POST",f"/api/transfers/{transfer_id}/cancel",self.manager)[0],200)

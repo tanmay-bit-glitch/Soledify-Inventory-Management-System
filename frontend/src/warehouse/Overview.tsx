@@ -14,9 +14,14 @@ export default function WarehouseOverview({ overview }: { overview: Overview }) 
     search, active: status, page, size: directoryPageSize,
   }));
 
+  const costRestricted = overview.stock.inventoryValue == null;
+  const formattedInventoryValue = costRestricted
+    ? 'Restricted'
+    : new Intl.NumberFormat('en-IN', { style: 'currency', currency: overview.currency, maximumFractionDigits: 2 }).format(overview.stock.inventoryValue!);
+
   const stats = [
     { label: 'Warehouses', value: quantity(overview.totalWarehouses), sub: quantity(overview.activeWarehouses) + ' active', icon: Building2 },
-    { label: 'Inventory value', value: new Intl.NumberFormat('en-IN', { style: 'currency', currency: overview.currency, maximumFractionDigits: 2 }).format(overview.stock.inventoryValue), icon: Layers3 },
+    { label: 'Inventory value', value: formattedInventoryValue, sub: costRestricted ? 'Requires inventory.cost.read' : undefined, icon: Layers3 },
     { label: 'Material SKUs', value: quantity(overview.stock.materialSkus), icon: Boxes },
     { label: 'Average utilization', value: overview.averageUtilization === null ? '—' : quantity(overview.averageUtilization) + '%',
       sub: quantity(overview.measuredWarehouses) + ' active sites measured', icon: ActivityIcon },

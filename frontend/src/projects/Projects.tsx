@@ -117,9 +117,21 @@ function ProjectForm({ project }: { project?: Project }) {
     setSaving(true);
     setError(undefined);
     try {
+      const payload: Record<string, unknown> = {
+        ...Object.fromEntries(form),
+        capacity: Number(form.get('capacity')),
+        version: project?.version,
+      };
+      if (!project) {
+        for (const key of ['managerName', 'managerSubject'] as const) {
+          if (typeof payload[key] === 'string' && !payload[key].trim()) {
+            delete payload[key];
+          }
+        }
+      }
       const result = await request<Project>(project ? base + '/' + project.id : base, token, {
         method: project ? 'PUT' : 'POST',
-        body: JSON.stringify({ ...Object.fromEntries(form), capacity: Number(form.get('capacity')), version: project?.version }),
+        body: JSON.stringify(payload),
       });
       navigate('/projects/' + result.id);
     } catch (failure) { setError(failure as Error); }
@@ -136,7 +148,8 @@ function ProjectForm({ project }: { project?: Project }) {
       {customers.error && <Feedback error={customers.error} retry={customers.reload} />}
       <fieldset className="panel form-panel"><legend>Project details</legend><div className="form-grid">
         {textFields.map(([key,label,max]) => <label className="field" key={key}><span>{label}</span>
-          <input name={key} required maxLength={max} defaultValue={project?.[key]} /></label>)}
+          <input name={key} required={!!project || (key !== 'managerName' && key !== 'managerSubject')}
+            maxLength={max} defaultValue={project?.[key]} /></label>)}
         <label className="field"><span>Customer</span><select name="customerRef" defaultValue={project?.customerRef ?? ''}>
           <option value="">Unassigned</option>{Array.from(options, ([id,name]) => <option value={id} key={id}>{name}</option>)}
         </select></label>

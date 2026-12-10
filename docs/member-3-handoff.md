@@ -61,7 +61,7 @@ Use the default Spring profile, a separate database, deployment credentials, and
 | Member 1 · Dashboard and audit | Dashboard quantity definitions, actor and event IDs, shared audit delivery | Reconcile summaries to committed stock and verify replay yields one audit event per operation. |
 | Member 2 · Customers, suppliers, purchases and sales | Customer records and IDs, vendor lead times, purchase order status and delivery dates, and sales or outbound demand data | Link a live customer, verify lead time and purchase order coverage against a real order, and reconcile outbound demand inputs. |
 
-The demo uses local catalog and stock projections, fictional customer choices, and a configurable lead-time fallback. The shortage CSV supports procurement handoff while purchase order integration is pending. Forecasting uses an eight-week rules-based estimate from recorded activity with no external model dependency. Live integration evidence is pending for the contracts above.
+The integrated app uses the shared catalogue, stock service, and customer directory. Project readiness displays outstanding purchase-order deliveries in warehouses the user can access. Forecasting uses an eight-week estimate from recorded activity and a configurable lead-time fallback.
 
 ## Verification
 

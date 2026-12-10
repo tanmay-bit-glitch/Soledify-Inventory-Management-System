@@ -1,5 +1,6 @@
 package com.soledify.analytics;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -59,7 +60,11 @@ final class AnalyticsModels {
             Boolean active
     ) {}
 
-    record NamedMetric(String label, long count, BigDecimal value) {}
+    record NamedMetric(
+            String label,
+            long count,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal value
+    ) {}
 
     record TopProductMetric(long variantId, String sku, String material, BigDecimal unitsSold, BigDecimal revenue) {}
 
@@ -78,7 +83,7 @@ final class AnalyticsModels {
             BigDecimal quoteConversionRate,
             BigDecimal fulfillmentRate,
             BigDecimal procurementSpend,
-            BigDecimal totalInventoryValue,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal totalInventoryValue,
             BigDecimal totalPhysicalUnits,
             BigDecimal totalAvailableUnits,
             BigDecimal totalReservedUnits,
@@ -106,8 +111,8 @@ final class AnalyticsModels {
             String unit,
             BigDecimal physical,
             BigDecimal available,
-            BigDecimal unitCost,
-            BigDecimal stockValue,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal unitCost,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal stockValue,
             LocalDate lastOutboundDate,
             long daysSinceLastMovement,
             BigDecimal outboundInWindow,
@@ -121,11 +126,11 @@ final class AnalyticsModels {
             BigDecimal slowMaxOutbound,
             long totalPositions,
             long deadCount,
-            BigDecimal deadStockValue,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal deadStockValue,
             long slowCount,
-            BigDecimal slowStockValue,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal slowStockValue,
             long healthyCount,
-            BigDecimal healthyStockValue,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal healthyStockValue,
             List<StockAgingItem> items
     ) {}
 }

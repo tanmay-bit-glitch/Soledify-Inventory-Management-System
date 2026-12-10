@@ -3,6 +3,7 @@ package com.soledify.sales;
 import static com.soledify.sales.SalesModels.*;
 
 import com.soledify.shared.Authz;
+import com.soledify.warehouse.WarehouseScope;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -32,13 +33,13 @@ class SalesOrderController {
             @RequestParam(required = false) Long warehouseId,
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Sales order permission is required.", "sales_order.read", "sales_order.manage");
-        return quotations.variants(search, warehouseId);
+        return quotations.variants(search, warehouseId, WarehouseScope.from(auth));
     }
 
     @GetMapping("/warehouses")
     List<WarehouseOption> warehouses(JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Sales order permission is required.", "sales_order.read", "sales_order.manage");
-        return quotations.warehouses();
+        return quotations.warehouses(WarehouseScope.from(auth));
     }
 
     @GetMapping("/customers")
@@ -61,62 +62,62 @@ class SalesOrderController {
             @RequestParam(required = false) Long warehouseId,
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Sales order permission is required.", "sales_order.read", "sales_order.manage");
-        return service.list(search, status, customerId, warehouseId);
+        return service.list(search, status, customerId, warehouseId, WarehouseScope.from(auth));
     }
 
     @GetMapping("/{id}")
     SalesOrder get(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Sales order permission is required.", "sales_order.read", "sales_order.manage");
-        return service.get(id);
+        return service.get(id, WarehouseScope.from(auth));
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     SalesOrder create(@Valid @RequestBody SalesOrderInput input, JwtAuthenticationToken auth) {
         Authz.require(auth, "sales_order.manage");
-        return service.create(input, auth.getName());
+        return service.create(input, WarehouseScope.from(auth));
     }
 
     @PutMapping("/{id}")
     SalesOrder update(@PathVariable long id, @Valid @RequestBody SalesOrderInput input, JwtAuthenticationToken auth) {
         Authz.require(auth, "sales_order.manage");
-        return service.update(id, input, auth.getName());
+        return service.update(id, input, WarehouseScope.from(auth));
     }
 
     @PostMapping("/{id}/confirm")
     SalesOrder confirm(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.require(auth, "sales_order.manage");
-        return service.confirm(id, auth.getName());
+        return service.confirm(id, WarehouseScope.from(auth));
     }
 
     @PostMapping("/{id}/ship")
     SalesOrder ship(@PathVariable long id, @Valid @RequestBody ShipInput input, JwtAuthenticationToken auth) {
         Authz.require(auth, "sales_order.manage");
-        return service.ship(id, input, auth.getName());
+        return service.ship(id, input, WarehouseScope.from(auth));
     }
 
     @PostMapping("/{id}/deliver")
     SalesOrder deliver(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.require(auth, "sales_order.manage");
-        return service.deliver(id, auth.getName());
+        return service.deliver(id, WarehouseScope.from(auth));
     }
 
     @PostMapping("/{id}/cancel")
     SalesOrder cancel(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.require(auth, "sales_order.manage");
-        return service.cancel(id, auth.getName());
+        return service.cancel(id, WarehouseScope.from(auth));
     }
 
     @GetMapping("/{id}/export/pdf")
     ResponseEntity<byte[]> exportPdf(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Sales order permission is required.", "sales_order.read", "sales_order.manage");
-        return service.exportPdf(id);
+        return service.exportPdf(id, WarehouseScope.from(auth));
     }
 
     @GetMapping("/{id}/export/excel")
     ResponseEntity<byte[]> exportExcel(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Sales order permission is required.", "sales_order.read", "sales_order.manage");
-        return service.exportExcel(id);
+        return service.exportExcel(id, WarehouseScope.from(auth));
     }
 
     @GetMapping("/export/pdf")
@@ -127,7 +128,7 @@ class SalesOrderController {
             @RequestParam(required = false) Long warehouseId,
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Sales order permission is required.", "sales_order.read", "sales_order.manage");
-        return service.exportRegisterPdf(search, status, customerId, warehouseId);
+        return service.exportRegisterPdf(search, status, customerId, warehouseId, WarehouseScope.from(auth));
     }
 
     @GetMapping("/export/excel")
@@ -138,6 +139,6 @@ class SalesOrderController {
             @RequestParam(required = false) Long warehouseId,
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Sales order permission is required.", "sales_order.read", "sales_order.manage");
-        return service.exportRegisterExcel(search, status, customerId, warehouseId);
+        return service.exportRegisterExcel(search, status, customerId, warehouseId, WarehouseScope.from(auth));
     }
 }

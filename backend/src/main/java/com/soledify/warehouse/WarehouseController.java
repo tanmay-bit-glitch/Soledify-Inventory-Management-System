@@ -90,8 +90,10 @@ class WarehouseController {
             @RequestParam(required = false) @Positive Long locationId,
             @RequestParam(defaultValue = "false") boolean shortageOnly,
             @RequestParam(defaultValue = "0") @Min(0) int page, @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
-        warehouses.get(WarehouseScope.from(auth), id);
-        return inventory.positions(id, new InventoryFilter(search, category, locationId, shortageOnly), new PageRequest(page, size));
+        var scope = WarehouseScope.from(auth);
+        warehouses.get(scope, id);
+        return inventory.positions(id, new InventoryFilter(search, category, locationId, shortageOnly),
+                new PageRequest(page, size), scope.canViewCost());
     }
 
     @GetMapping("/{id}/inventory/categories")
@@ -105,11 +107,13 @@ class WarehouseController {
             @RequestParam(defaultValue = "") @Size(max = 120) String search,
             @RequestParam(defaultValue = "") @Size(max = 120) String category,
             @RequestParam(required = false) @Positive Long locationId, @RequestParam(defaultValue = "false") boolean shortageOnly) {
-        var warehouse = warehouses.get(WarehouseScope.from(auth), id);
+        var scope = WarehouseScope.from(auth);
+        var warehouse = warehouses.get(scope, id);
         var filter = new InventoryFilter(search, category, locationId, shortageOnly);
+        boolean includeCost = scope.canViewCost();
         StreamingResponseBody csv = output -> {
-            try (var rows = inventory.export(id, filter)) {
-                InventoryCsv.write(output, rows, currency);
+            try (var rows = inventory.export(id, filter, includeCost)) {
+                InventoryCsv.write(output, rows, currency, includeCost);
             }
         };
         return ResponseEntity.ok()

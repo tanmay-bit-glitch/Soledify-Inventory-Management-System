@@ -407,7 +407,7 @@ export default function SalesOrders({ canManage }: { canManage: boolean }) {
                           <PackageCheck size={15} aria-hidden="true" />
                         </button>
                       )}
-                      {canManage && (o.status === 'DRAFT' || o.status === 'CONFIRMED') && (
+                      {canManage && (o.status === 'DRAFT' || o.status === 'CONFIRMED' || o.status === 'PARTIALLY_SHIPPED') && (
                         <button className="button" type="button" onClick={() => orderAction(o, 'cancel')} title="Cancel order" aria-label={`Cancel ${o.orderNumber}`}>
                           <Ban size={15} aria-hidden="true" />
                         </button>

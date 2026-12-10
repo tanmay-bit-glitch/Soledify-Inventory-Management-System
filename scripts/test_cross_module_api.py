@@ -13,7 +13,8 @@ from test_warehouse_api import call
 
 class CrossModuleApi(unittest.TestCase):
     def setUp(self):
-        self.manager = access(*PERMISSIONS,"dispatch.manage","transfer.dispatch","transfer.receive")
+        self.manager = access(*PERMISSIONS,"warehouse.create","dispatch.manage","transfer.dispatch","transfer.receive")
+        self.checker = access("warehouse.read","warehouse.all","transfer.approve",subject="cross-module-checker")
         self.pune = self.get("/api/warehouses?search=DEMO-PNQ")["items"][0]["id"]
 
     def check(self, method, path, expected=200, body=None, headers=None):
@@ -76,7 +77,7 @@ class CrossModuleApi(unittest.TestCase):
              destinationBinId=bin_["id"],reason="Project integration exercise",items=[dict(positionId=source["id"],quantity=8)]))
         transfer_path = headers["Location"]
         self.post(transfer_path+"/submit")
-        self.post(transfer_path+"/approve")
+        self.assertEqual(call("POST",transfer_path+"/approve",self.checker)[0],200)
         self.post(transfer_path+"/dispatch",dict(detail="FLOW-SHIPPING"))
         traveling = self.post(transfer_path+"/in-transit")
         item_id = traveling["items"][0]["id"]
@@ -134,7 +135,7 @@ class CrossModuleApi(unittest.TestCase):
                  "SET NEW.quantity = IF(NEW.sku='DEMO-CAB6' AND "
                  "(SELECT reference FROM material_dispatches WHERE id=NEW.dispatch_id)='" + reference + "',NULL,NEW.quantity)")
         client = [os.environ["SOLEDIFY_TEST_MYSQL_CLIENT"],"--no-defaults","--protocol=socket",
-                  "--socket="+os.environ["SOLEDIFY_TEST_DB_SOCKET"],"-u","root","soledify"]
+                  "--socket="+os.environ["SOLEDIFY_TEST_DB_SOCKET"],"-u","root",os.getenv("SOLEDIFY_TEST_AUTH_DB_NAME","soledify")]
         key = str(uuid4())
         body = dict(reference=reference,items=[dict(allocationId=item["id"],quantity=2) for item in allocations])
         movement_path = f"/api/warehouses/{self.pune}/movements?search=PROJECT_DISPATCH"

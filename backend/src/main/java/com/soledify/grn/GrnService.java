@@ -2,19 +2,26 @@ package com.soledify.grn;
 
 import static com.soledify.grn.GrnModels.*;
 
+import com.soledify.audit.AuditEventPublisher;
+import com.soledify.audit.SecurityAuditEvent;
 import com.soledify.export.DocumentExportService;
 import com.soledify.export.DocumentExportService.MetaField;
 import com.soledify.export.DocumentExportService.ReportDocument;
 import com.soledify.export.DocumentExportService.SummaryLine;
 import com.soledify.export.DocumentExportService.TableSpec;
+import com.soledify.inventory.InventoryModels;
+import com.soledify.inventory.InventoryStockService;
+import com.soledify.warehouse.WarehouseScope;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
@@ -31,10 +38,18 @@ class GrnService {
 
     private final JdbcClient db;
     private final DocumentExportService exports;
+    private final InventoryStockService stockService;
+    private final AuditEventPublisher audit;
 
-    GrnService(JdbcClient db, DocumentExportService exports) {
+    GrnService(
+            JdbcClient db,
+            DocumentExportService exports,
+            InventoryStockService stockService,
+            AuditEventPublisher audit) {
         this.db = db;
         this.exports = exports;
+        this.stockService = stockService;
+        this.audit = audit;
     }
 
     private record GrnHeader(
@@ -115,20 +130,24 @@ class GrnService {
     };
 
     @Transactional(readOnly = true)
-    List<Grn> list(String search, String status, Long purchaseOrderId, Long warehouseId) {
-        var params = new HashMap<String, Object>();
+    List<Grn> list(String search, String status, Long purchaseOrderId, Long warehouseId, WarehouseScope scope) {
+        if (warehouseId != null) {
+            scope.requireAccess(warehouseId);
+        }
+        var params = new HashMap<String, Object>(scope.parameters());
         params.put("search", search == null ? "" : search.strip());
         params.put("status", (status == null || status.isBlank()) ? null : status.strip().toUpperCase());
         params.put("poId", purchaseOrderId);
         params.put("warehouseId", warehouseId);
 
         return db.sql(SELECT_HEADER + """
-                WHERE (:status IS NULL OR g.status = :status)
+                WHERE %s
+                  AND (:status IS NULL OR g.status = :status)
                   AND (:poId IS NULL OR g.purchase_order_id = :poId)
                   AND (:warehouseId IS NULL OR g.warehouse_id = :warehouseId)
                   AND LOCATE(:search, CONCAT_WS(' ', g.grn_number, CONCAT('PO-', g.purchase_order_id), s.company_name, w.name, COALESCE(g.supplier_invoice_no, ''))) > 0
                 ORDER BY g.created_at DESC, g.id DESC
-                """)
+                """.formatted(scope.condition("g.warehouse_id")))
                 .params(params)
                 .query(HEADER_MAPPER)
                 .list()
@@ -138,16 +157,20 @@ class GrnService {
     }
 
     @Transactional(readOnly = true)
-    Grn get(long id) {
-        return assemble(findHeader(id));
+    Grn get(long id, WarehouseScope scope) {
+        GrnHeader header = findHeader(id);
+        scope.requireAccess(header.warehouseId());
+        return assemble(header);
     }
 
     @Transactional(readOnly = true)
-    List<WarehouseWithBins> warehousesWithBins() {
+    List<WarehouseWithBins> warehousesWithBins(WarehouseScope scope) {
         record WhRow(long id, String code, String name) {}
         record BinRow(long warehouseId, long id, String code, String name) {}
 
-        var warehouses = db.sql("SELECT id, code, name FROM warehouses WHERE active = TRUE ORDER BY name, id")
+        var warehouses = db.sql("SELECT id, code, name FROM warehouses WHERE active = TRUE AND "
+                        + scope.condition("id") + " ORDER BY name, id")
+                .params(scope.parameters())
                 .query(WhRow.class).list();
         var binsByWh = db.sql("""
                 SELECT warehouse_id, id, code, name
@@ -164,7 +187,7 @@ class GrnService {
     }
 
     @Transactional(readOnly = true)
-    List<PendingPo> pendingPurchaseOrders() {
+    List<PendingPo> pendingPurchaseOrders(WarehouseScope scope) {
         record PoRow(long id, long supplierId, String supplierName, Long warehouseId, String status,
                      LocalDate expectedDeliveryDate, BigDecimal totalAmount) {}
 
@@ -174,8 +197,11 @@ class GrnService {
                 FROM purchase_orders po
                 JOIN suppliers s ON s.id = po.supplier_id
                 WHERE po.status IN ('APPROVED', 'PARTIALLY_RECEIVED')
+                  AND %s
                 ORDER BY po.id DESC
-                """).query((r, i) -> {
+                """.formatted(scope.condition("po.warehouse_id")))
+                .params(scope.parameters())
+                .query((r, i) -> {
             var exp = r.getDate("expected_delivery_date");
             return new PoRow(
                     r.getLong("id"),
@@ -227,17 +253,21 @@ class GrnService {
         }).filter(po -> !po.items().isEmpty()).toList();
     }
 
-    private record PoState(long id, long supplierId, String status) {}
+    private record PoState(long id, long supplierId, Long warehouseId, String status) {}
     private record PoLineState(long id, long variantId, String unit, BigDecimal quantity,
                                BigDecimal receivedQuantity, BigDecimal unitPrice) {}
 
     @Transactional
-    Grn create(GrnInput input, String actor) {
-        PoState po = db.sql("SELECT id, supplier_id, status FROM purchase_orders WHERE id = :id FOR UPDATE")
+    Grn create(GrnInput input, WarehouseScope scope) {
+        String actor = scope.actor();
+        scope.requireAccess(input.warehouseId());
+
+        PoState po = db.sql("SELECT id, supplier_id, warehouse_id, status FROM purchase_orders WHERE id = :id FOR UPDATE")
                 .param("id", input.purchaseOrderId())
                 .query(PoState.class)
                 .optional()
                 .orElseThrow(() -> notFound("Purchase order not found."));
+        scope.requireNullableAccess(po.warehouseId(), "Purchase order not found.");
 
         if (!"APPROVED".equals(po.status()) && !"PARTIALLY_RECEIVED".equals(po.status())) {
             throw conflict("GRNs can only be recorded against APPROVED or PARTIALLY_RECEIVED purchase orders.");
@@ -345,30 +375,56 @@ class GrnService {
 
         boolean postNow = input.postImmediately() == null || input.postImmediately();
         if (postNow) {
-            return post(grnId, actor);
+            return post(grnId, scope);
         }
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "GRN_CREATED", "GRN", Long.toString(grnId), "SUCCESS",
+                "Created draft GRN " + grnNumber + ".",
+                Map.of("warehouseId", input.warehouseId(), "purchaseOrderId", po.id(), "grnNumber", grnNumber)));
         return assemble(findHeader(grnId));
     }
 
     @Transactional
-    Grn post(long id, String actor) {
+    Grn post(long id, WarehouseScope scope) {
+        String actor = scope.actor();
         GrnHeader grn = db.sql(SELECT_HEADER + " WHERE g.id = :id FOR UPDATE")
                 .param("id", id)
                 .query(HEADER_MAPPER)
                 .optional()
                 .orElseThrow(() -> notFound("GRN not found."));
 
+        scope.requireAccess(grn.warehouseId());
+
         if (grn.status() != Status.DRAFT) {
             throw conflict("Only a DRAFT GRN can be posted.");
         }
 
-        PoState po = db.sql("SELECT id, supplier_id, status FROM purchase_orders WHERE id = :id FOR UPDATE")
+        PoState po = db.sql("SELECT id, supplier_id, warehouse_id, status FROM purchase_orders WHERE id = :id FOR UPDATE")
                 .param("id", grn.purchaseOrderId())
                 .query(PoState.class)
                 .single();
 
         if (!"APPROVED".equals(po.status()) && !"PARTIALLY_RECEIVED".equals(po.status())) {
             throw conflict("Purchase order is no longer open for receiving.");
+        }
+
+        Boolean warehouseActive = db.sql("SELECT active FROM warehouses WHERE id = :id FOR UPDATE")
+                .param("id", grn.warehouseId())
+                .query(Boolean.class)
+                .optional()
+                .orElseThrow(() -> badRequest("Receiving warehouse does not exist."));
+        if (!Boolean.TRUE.equals(warehouseActive)) {
+            throw conflict("Receiving warehouse must be active.");
+        }
+
+        boolean validBin = db.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM warehouse_locations
+                    WHERE warehouse_id = :whId AND id = :binId AND kind = 'BIN'
+                )
+                """).param("whId", grn.warehouseId()).param("binId", grn.locationId()).query(Boolean.class).single();
+        if (!validBin) {
+            throw badRequest("Choose a valid BIN location inside the receiving warehouse.");
         }
 
         var poLines = db.sql("""
@@ -381,9 +437,14 @@ class GrnService {
                 """).param("poId", po.id()).query(PoLineState.class).list().stream()
                 .collect(Collectors.toMap(PoLineState::id, l -> l));
 
-        List<GrnLine> items = fetchItems(id);
+        List<GrnLine> items = fetchItems(id).stream()
+                .sorted(Comparator.comparingLong(GrnLine::variantId).thenComparingLong(GrnLine::poItemId))
+                .toList();
         for (GrnLine line : items) {
             PoLineState poLine = poLines.get(line.poItemId());
+            if (poLine == null) {
+                throw conflict("PO item " + line.poItemId() + " no longer exists on PO-" + po.id() + ".");
+            }
             BigDecimal accepted = line.receivedQuantity().add(line.damagedQuantity());
             BigDecimal remaining = poLine.quantity().subtract(poLine.receivedQuantity());
             if (accepted.compareTo(remaining) > 0) {
@@ -400,61 +461,23 @@ class GrnService {
                         .param("id", line.poItemId())
                         .update();
 
-                db.sql("""
-                        INSERT INTO warehouse_inventory_positions
-                            (warehouse_id, location_id, variant_id, physical, unavailable, unit_cost)
-                        VALUES
-                            (:whId, :locId, :variantId, :physicalAdd, :damagedQty, :unitPrice)
-                        ON DUPLICATE KEY UPDATE
-                            physical = warehouse_inventory_positions.physical + VALUES(physical),
-                            unavailable = warehouse_inventory_positions.unavailable + VALUES(unavailable),
-                            unit_cost = VALUES(unit_cost)
-                        """)
-                        .param("whId", grn.warehouseId())
-                        .param("locId", grn.locationId())
-                        .param("variantId", line.variantId())
-                        .param("physicalAdd", accepted)
-                        .param("damagedQty", line.damagedQuantity())
-                        .param("unitPrice", line.unitPrice())
-                        .update();
-
-                long positionId = db.sql("""
-                        SELECT id FROM warehouse_inventory_positions
-                        WHERE warehouse_id = :whId AND location_id = :locId AND variant_id = :variantId
-                        """)
-                        .param("whId", grn.warehouseId())
-                        .param("locId", grn.locationId())
-                        .param("variantId", line.variantId())
-                        .query(Long.class)
-                        .single();
-
-                if (line.receivedQuantity().signum() > 0) {
-                    db.sql("""
-                            INSERT INTO warehouse_stock_movements
-                                (position_id, movement_type, quantity_delta, reference, actor)
-                            VALUES
-                                (:posId, 'RECEIPT', :qty, :ref, :actor)
-                            """)
-                            .param("posId", positionId)
-                            .param("qty", line.receivedQuantity())
-                            .param("ref", grn.grnNumber())
-                            .param("actor", actor)
-                            .update();
-                }
-
-                if (line.damagedQuantity().signum() > 0) {
-                    db.sql("""
-                            INSERT INTO warehouse_stock_movements
-                                (position_id, movement_type, quantity_delta, reference, actor)
-                            VALUES
-                                (:posId, 'RECEIPT_DAMAGED', :qty, :ref, :actor)
-                            """)
-                            .param("posId", positionId)
-                            .param("qty", line.damagedQuantity())
-                            .param("ref", grn.grnNumber())
-                            .param("actor", actor)
-                            .update();
-                }
+                // Delegate authoritative position initialization, locking, balances, and RECEIPT / GRN_DAMAGED movements to M1.
+                stockService.receiveStock(new InventoryModels.ReceiptCommand(
+                        grn.warehouseId(),
+                        grn.locationId(),
+                        line.variantId(),
+                        line.receivedQuantity(),
+                        line.damagedQuantity(),
+                        InventoryModels.MovementType.RECEIPT,
+                        line.unitPrice(),
+                        BigDecimal.ZERO,
+                        grn.grnNumber(),
+                        actor,
+                        "GRN",
+                        grn.grnNumber(),
+                        null,
+                        "GRN:" + id + ":LINE:" + line.id()
+                ));
             }
         }
 
@@ -491,38 +514,50 @@ class GrnService {
                 .param("detail", "Posted " + grn.grnNumber() + " against PO-" + grn.purchaseOrderId() + ".")
                 .update();
 
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "GRN_POSTED", "GRN", Long.toString(id), "SUCCESS",
+                "Posted " + grn.grnNumber() + " against PO-" + grn.purchaseOrderId() + ".",
+                Map.of("warehouseId", grn.warehouseId(), "purchaseOrderId", grn.purchaseOrderId(),
+                        "grnNumber", grn.grnNumber(), "lineCount", items.size())));
+
         return assemble(findHeader(id));
     }
 
     @Transactional
-    Grn cancel(long id, String actor) {
+    Grn cancel(long id, WarehouseScope scope) {
+        String actor = scope.actor();
         GrnHeader grn = db.sql(SELECT_HEADER + " WHERE g.id = :id FOR UPDATE")
                 .param("id", id)
                 .query(HEADER_MAPPER)
                 .optional()
                 .orElseThrow(() -> notFound("GRN not found."));
+        scope.requireAccess(grn.warehouseId());
         if (grn.status() != Status.DRAFT) {
             throw conflict("Only a DRAFT GRN can be cancelled.");
         }
         db.sql("UPDATE goods_receipt_notes SET status = 'CANCELLED' WHERE id = :id").param("id", id).update();
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "GRN_CANCELLED", "GRN", Long.toString(id), "SUCCESS",
+                "Cancelled draft GRN " + grn.grnNumber() + ".",
+                Map.of("warehouseId", grn.warehouseId(), "grnNumber", grn.grnNumber())));
         return assemble(findHeader(id));
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportPdf(long id) {
-        Grn grn = get(id);
+    ResponseEntity<byte[]> exportPdf(long id, WarehouseScope scope) {
+        Grn grn = get(id, scope);
         return exports.pdfResponse(grn.grnNumber() + ".pdf", buildDoc(grn), false);
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportExcel(long id) {
-        Grn grn = get(id);
+    ResponseEntity<byte[]> exportExcel(long id, WarehouseScope scope) {
+        Grn grn = get(id, scope);
         return exports.excelResponse(grn.grnNumber() + ".xlsx", grn.grnNumber(), buildDoc(grn));
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportRegisterExcel(String search, String status, Long poId, Long warehouseId) {
-        var list = list(search, status, poId, warehouseId);
+    ResponseEntity<byte[]> exportRegisterExcel(String search, String status, Long poId, Long warehouseId, WarehouseScope scope) {
+        var list = list(search, status, poId, warehouseId, scope);
         var rows = new ArrayList<List<Object>>();
         BigDecimal total = BigDecimal.ZERO;
         for (Grn g : list) {

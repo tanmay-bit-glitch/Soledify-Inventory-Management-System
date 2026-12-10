@@ -15,7 +15,7 @@ type Supply = {
   warehouses: { id: number; code: string; name: string; available: number; incoming: number }[];
   pendingTransfers: { id: number; source: string; destination: string; status: string; quantity: number }[];
   alternatives: { variantId: number; sku: string; material: string; specifications: string | null }[];
-  procurementConnected: boolean;
+  deliveries: { orderId: number; warehouseCode: string; warehouseName: string; deliveryDate: string; outstanding: number }[];
   warehouseScopeAvailable: boolean;
 };
 
@@ -113,7 +113,14 @@ function SupplyPanel({ base, material, onClose }: { base: string; material: Mate
         </Table>
       </> : <Empty>{supply.value.warehouseScopeAvailable ? 'No visible pending transfers match this material.' : 'Transfer information is unavailable within your access scope.'}</Empty>}
       <h3>Expected procurement deliveries</h3>
-      <p>{supply.value.procurementConnected ? 'No expected deliveries for this material.' : 'Procurement delivery data is unavailable until the shared purchasing API is connected.'}</p>
+      {supply.value.deliveries.length ? <Table label="Expected procurement deliveries"
+        headers={['Purchase order', 'Warehouse', 'Expected date', 'Outstanding']}>
+        {supply.value.deliveries.map((delivery) => <tr key={delivery.orderId}>
+          <td>PO-{delivery.orderId}</td><td>{delivery.warehouseCode} · {delivery.warehouseName}</td>
+          <td>{delivery.deliveryDate}</td><td>{quantity(delivery.outstanding)} {material.unit}</td>
+        </tr>)}
+      </Table> : <Empty>{supply.value.warehouseScopeAvailable ? 'No expected deliveries for this material.' :
+          'Delivery information is unavailable within your access scope.'}</Empty>}
       <h3>Catalog alternatives</h3>
       {supply.value.alternatives.length ? <ul>{supply.value.alternatives.map((alternative) => <li key={alternative.variantId}>
         <strong>{alternative.sku}</strong> · {alternative.material}{alternative.specifications && ' · ' + alternative.specifications}

@@ -123,7 +123,11 @@ class PerformanceService {
         ) {}
 
         var rows = db.sql("""
-                SELECT e.id, e.subject, e.full_name, e.email, e.department, e.role_title, e.sales_target, e.active,
+                SELECT e.id, e.subject,
+                       COALESCE(u.display_name, e.full_name) AS full_name,
+                       COALESCE(u.email, e.email) AS email,
+                       e.department, e.role_title, e.sales_target,
+                       COALESCE(u.active, e.active) AS active,
                        (SELECT COUNT(*) FROM sales_orders so WHERE so.salesperson_subject = e.subject AND so.status <> 'CANCELLED') AS sales_order_count,
                        (SELECT COALESCE(SUM(so.total_amount), 0) FROM sales_orders so WHERE so.salesperson_subject = e.subject AND so.status <> 'CANCELLED') AS sales_revenue,
                        (SELECT COUNT(*) FROM quotations q WHERE q.created_by = e.subject) AS quotation_count,
@@ -132,7 +136,8 @@ class PerformanceService {
                        (SELECT COUNT(*) FROM purchase_orders po WHERE po.approved_by = e.subject) AS pos_approved,
                        (SELECT COUNT(*) FROM goods_receipt_notes g WHERE g.received_by = e.subject AND g.status = 'POSTED') AS grns_processed
                 FROM employees e
-                ORDER BY sales_revenue DESC, (pos_created + pos_approved + grns_processed) DESC, e.full_name
+                LEFT JOIN users u ON u.id = e.user_id
+                ORDER BY sales_revenue DESC, (pos_created + pos_approved + grns_processed) DESC, full_name
                 """).query(Row.class).list();
 
         return rows.stream().map(r -> {
@@ -164,14 +169,17 @@ class PerformanceService {
     @Transactional
     EmployeePerformance createEmployee(EmployeeInput input) {
         var key = new GeneratedKeyHolder();
+        String subject = input.subject().strip();
+        Long userId = resolveM1UserId(subject);
         BigDecimal target = input.salesTarget() == null ? BigDecimal.ZERO : input.salesTarget().setScale(2, RoundingMode.HALF_UP);
         boolean active = input.active() == null || input.active();
         try {
             db.sql("""
-                    INSERT INTO employees (subject, full_name, email, department, role_title, sales_target, active)
-                    VALUES (:subject, :name, :email, :dept, :role, :target, :active)
+                    INSERT INTO employees (user_id, subject, full_name, email, department, role_title, sales_target, active)
+                    VALUES (:userId, :subject, :name, :email, :dept, :role, :target, :active)
                     """)
-                    .param("subject", input.subject().strip())
+                    .param("userId", userId)
+                    .param("subject", subject)
                     .param("name", input.fullName().strip())
                     .param("email", input.email().strip())
                     .param("dept", input.department().strip())
@@ -193,16 +201,19 @@ class PerformanceService {
         if (exists == 0) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Employee not found.");
         }
+        String subject = input.subject().strip();
+        Long userId = resolveM1UserId(subject);
         BigDecimal target = input.salesTarget() == null ? BigDecimal.ZERO : input.salesTarget().setScale(2, RoundingMode.HALF_UP);
         boolean active = input.active() == null || input.active();
         try {
             db.sql("""
                     UPDATE employees
-                    SET subject = :subject, full_name = :name, email = :email,
+                    SET user_id = :userId, subject = :subject, full_name = :name, email = :email,
                         department = :dept, role_title = :role, sales_target = :target, active = :active
                     WHERE id = :id
                     """)
-                    .param("subject", input.subject().strip())
+                    .param("userId", userId)
+                    .param("subject", subject)
                     .param("name", input.fullName().strip())
                     .param("email", input.email().strip())
                     .param("dept", input.department().strip())
@@ -216,6 +227,14 @@ class PerformanceService {
         }
         return employeePerformance().stream().filter(e -> e.employeeId() == id).findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Employee not found."));
+    }
+
+    private Long resolveM1UserId(String subject) {
+        return db.sql("SELECT id FROM users WHERE subject = CONVERT(:subject USING utf8mb4) COLLATE utf8mb4_0900_as_cs")
+                .param("subject", subject)
+                .query(Long.class)
+                .optional()
+                .orElse(null);
     }
 
     @Transactional(readOnly = true)

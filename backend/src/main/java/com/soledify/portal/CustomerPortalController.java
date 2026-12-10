@@ -27,7 +27,7 @@ class CustomerPortalController {
             @RequestParam(required = false) Long customerId,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "portal.customer");
-        return service.customerDashboard(customerId, Authz.longClaim(auth, "customer_id"));
+        return service.customerDashboard(customerId, Authz.longClaim(auth, "customer_id"), canPreview(auth));
     }
 
     @PostMapping("/quotations/{quoteId}/respond")
@@ -37,7 +37,7 @@ class CustomerPortalController {
             @Valid @RequestBody QuoteResponseInput input,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "portal.customer");
-        return service.respondToQuotation(quoteId, customerId, Authz.longClaim(auth, "customer_id"), input, auth.getName());
+        return service.respondToQuotation(quoteId, customerId, Authz.longClaim(auth, "customer_id"), canPreview(auth), input, auth.getName());
     }
 
     @PostMapping("/sales-orders/{orderId}/inquiry")
@@ -47,7 +47,7 @@ class CustomerPortalController {
             @Valid @RequestBody MessageInput input,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "portal.customer");
-        return service.submitOrderInquiry(orderId, customerId, Authz.longClaim(auth, "customer_id"), input, auth.getName());
+        return service.submitOrderInquiry(orderId, customerId, Authz.longClaim(auth, "customer_id"), canPreview(auth), input, auth.getName());
     }
 
     @GetMapping("/quotations/{quoteId}/export/pdf")
@@ -56,7 +56,7 @@ class CustomerPortalController {
             @RequestParam(required = false) Long customerId,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "portal.customer");
-        return service.exportCustomerQuotationPdf(quoteId, customerId, Authz.longClaim(auth, "customer_id"));
+        return service.exportCustomerQuotationPdf(quoteId, customerId, Authz.longClaim(auth, "customer_id"), canPreview(auth));
     }
 
     @GetMapping("/sales-orders/{orderId}/export/pdf")
@@ -65,6 +65,10 @@ class CustomerPortalController {
             @RequestParam(required = false) Long customerId,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "portal.customer");
-        return service.exportCustomerOrderPdf(orderId, customerId, Authz.longClaim(auth, "customer_id"));
+        return service.exportCustomerOrderPdf(orderId, customerId, Authz.longClaim(auth, "customer_id"), canPreview(auth));
+    }
+
+    private static boolean canPreview(JwtAuthenticationToken auth) {
+        return Authz.has(auth, "customer.read") || Authz.has(auth, "customer.manage");
     }
 }

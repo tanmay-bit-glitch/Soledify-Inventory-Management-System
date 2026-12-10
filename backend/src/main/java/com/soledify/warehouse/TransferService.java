@@ -68,7 +68,7 @@ class TransferService {
     Detail get(WarehouseScope scope, long id, Set<String> permissions) {
         var transfer = find(id);
         requireAccess(scope, transfer);
-        return detail(transfer, permissions);
+        return detail(scope, transfer, permissions);
     }
 
     @Transactional
@@ -109,7 +109,7 @@ class TransferService {
                     """).param("id", id).param("position", line.positionId()).param("quantity", line.quantity()).update();
         }
         event(id, "CREATE", scope.actor(), input.reason().strip());
-        return detail(find(id), permissions);
+        return detail(scope, find(id), permissions);
     }
 
     @Transactional
@@ -118,6 +118,9 @@ class TransferService {
         var transfer = lockTransfer(scope, id);
         if (!action.allowedFrom(transfer.status())) {
             throw conflict("This action is unavailable for the current transfer status.");
+        }
+        if (isCreatorRestricted(action, transfer, scope.actor())) {
+            throw forbidden("The transfer creator cannot approve or reject their own transfer.");
         }
         String note = input == null ? null : input.detail().strip();
         if ((action == Action.DISPATCH || action == Action.REJECT) && note == null) {
@@ -137,12 +140,12 @@ class TransferService {
         }
         switch (action) {
             case SUBMIT -> items(id).forEach(item -> inventory.checkAvailable(transfer.sourceId(), item.sourcePositionId(), item.quantity()));
-            case APPROVE -> items(id).forEach(item -> inventory.reserve(item.sourcePositionId(), item.quantity()));
+            case APPROVE -> items(id).forEach(item -> inventory.reserve(item.sourcePositionId(), item.quantity(), scope.actor()));
             case DISPATCH -> items(id).forEach(item -> inventory.dispatch(item.sourcePositionId(), transfer.destinationId(),
                     transfer.destinationBinId(), item.quantity(), "TR-" + id, scope.actor()));
             case CANCEL -> {
                 if (transfer.status() == Status.APPROVED) {
-                    items(id).forEach(item -> inventory.release(item.sourcePositionId(), item.quantity()));
+                    items(id).forEach(item -> inventory.release(item.sourcePositionId(), item.quantity(), scope.actor()));
                 }
             }
             default -> { }
@@ -153,7 +156,7 @@ class TransferService {
                 """).param("id", id).param("status", action.nextStatus().name())
                 .param("reference", action == Action.DISPATCH ? note : null).update();
         event(id, action.name(), scope.actor(), note);
-        return detail(find(id), permissions);
+        return detail(scope, find(id), permissions);
     }
 
     @Transactional
@@ -167,7 +170,7 @@ class TransferService {
             if (!previous.equals(fingerprint)) {
                 throw conflict("This receipt key was already used with different quantities.");
             }
-            return detail(transfer, permissions);
+            return detail(scope, transfer, permissions);
         }
         if (!Action.RECEIVE.allowedFrom(transfer.status())) {
             throw conflict("Only an in-transit transfer can be received.");
@@ -221,7 +224,7 @@ class TransferService {
         db.sql("UPDATE stock_transfers SET status = :status, updated_at = CURRENT_TIMESTAMP(6) WHERE id = :id")
                 .param("status", fullyAccounted ? Status.RECEIVED.name() : Status.IN_TRANSIT.name()).param("id", id).update();
         event(id, Action.RECEIVE.name(), scope.actor(), "Receipt R-" + receiptId);
-        return detail(find(id), permissions);
+        return detail(scope, find(id), permissions);
     }
 
     private Transfer lockTransfer(WarehouseScope scope, long id) {
@@ -237,7 +240,7 @@ class TransferService {
                 .orElseThrow(TransferService::notFound);
     }
 
-    private Detail detail(Transfer transfer, Set<String> permissions) {
+    private Detail detail(WarehouseScope scope, Transfer transfer, Set<String> permissions) {
         long id = transfer.id();
         var history = db.sql("SELECT * FROM stock_transfer_events WHERE transfer_id = :id ORDER BY id DESC").param("id", id)
                 .query((r, n) -> new Event(r.getString("action"), r.getString("actor"), r.getString("detail"),
@@ -256,9 +259,20 @@ class TransferService {
                 .list().stream().collect(Collectors.groupingBy(ReceiptEntry::receipt,
                         Collectors.mapping(ReceiptEntry::line, Collectors.toList())));
         var receipts = receiptHeaders.stream().map(r -> new Receipt(r.id(), r.actor(), r.occurredAt(), receiptItems.get(r.id()))).toList();
-        var actions = Arrays.stream(Action.values()).filter(action -> permissions.contains(action.permission()))
-                .filter(action -> action.allowedFrom(transfer.status())).toList();
+        var actions = Arrays.stream(Action.values())
+                .filter(action -> permissions.contains(action.permission()))
+                .filter(action -> action.allowedFrom(transfer.status()))
+                .filter(action -> !isCreatorRestricted(action, transfer, scope.actor()))
+                .toList();
         return new Detail(transfer, items(id), history, receipts, actions);
+    }
+
+    private static boolean isCreatorRestricted(Action action, Transfer transfer, String actor) {
+        if (action != Action.APPROVE && action != Action.REJECT) {
+            return false;
+        }
+        return actor != null && transfer.createdBy() != null
+                && actor.strip().equals(transfer.createdBy().strip());
     }
 
     private List<Item> items(long id) {
@@ -318,6 +332,10 @@ class TransferService {
 
     private static String decimal(BigDecimal amount) {
         return amount.stripTrailingZeros().toPlainString();
+    }
+
+    private static ResponseStatusException forbidden(String message) {
+        return new ResponseStatusException(HttpStatus.FORBIDDEN, message);
     }
 
     private static ResponseStatusException notFound() {

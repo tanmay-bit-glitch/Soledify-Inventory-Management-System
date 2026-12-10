@@ -13,7 +13,25 @@ test('warehouse manager creates a transfer, ships a line and records a receipt',
   await page.getByRole('button', { name: 'Save draft' }).click();
   await expect(page.getByRole('heading', { name: /Transfer TR-/ })).toBeVisible();
 
-  for (const action of ['Submit for approval', 'Approve', 'Record dispatch', 'Mark in transit']) {
+  await page.getByRole('button', { name: 'Submit for approval', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm submit for approval', exact: true }).click();
+  await expect(page.getByText('Pending approval', { exact: true })).toBeVisible();
+  // Maker-checker: creator does not see Approve or Reject buttons, but retains Cancel transfer.
+  await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Reject', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Cancel transfer', exact: true })).toBeVisible();
+
+  // Separate checker signs in to approve, dispatch, receive, and complete the transfer.
+  const approverToken = process.env.WAREHOUSE_E2E_APPROVER_TOKEN;
+  if (!approverToken) {
+    throw new Error('Set WAREHOUSE_E2E_APPROVER_TOKEN for dual-actor transfer approval.');
+  }
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByLabel('Access token').fill(approverToken);
+  await page.getByRole('button', { name: 'Open workspace' }).click();
+  await expect(page.getByRole('heading', { name: /Transfer TR-/ })).toBeVisible();
+
+  for (const action of ['Approve', 'Record dispatch', 'Mark in transit']) {
     await page.getByRole('button', { name: action, exact: true }).click();
     if (action === 'Record dispatch') await page.getByLabel('Dispatch reference').fill('TEST-TRUCK-01');
     await page.getByRole('button', { name: 'Confirm ' + action.toLowerCase(), exact: true }).click();

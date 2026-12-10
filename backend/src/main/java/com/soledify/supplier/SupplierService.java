@@ -3,7 +3,10 @@ package com.soledify.supplier;
 
 import static com.soledify.supplier.SupplierModels.*;
 
+import com.soledify.audit.AuditEventPublisher;
+import com.soledify.audit.SecurityAuditEvent;
 import java.util.List;
+import java.util.Map;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
@@ -20,9 +23,11 @@ import com.soledify.supplier.SupplierModels.SupplierInput;
 class SupplierService {
 
     private final JdbcClient db;
+    private final AuditEventPublisher audit;
 
-    SupplierService(JdbcClient db) {
+    SupplierService(JdbcClient db, AuditEventPublisher audit) {
         this.db = db;
+        this.audit = audit;
     }
 
     private static final RowMapper<Supplier> SUPPLIER = (row, index) ->
@@ -51,7 +56,7 @@ class SupplierService {
     }
 
     @Transactional
-    Supplier create(SupplierInput input) {
+    Supplier create(SupplierInput input, String actor) {
         var key = new GeneratedKeyHolder();
 
         try {
@@ -75,11 +80,16 @@ class SupplierService {
             );
         }
 
-        return find(key.getKey().longValue());
+        long id = key.getKey().longValue();
+        Supplier created = find(id);
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "SUPPLIER_CREATED", "SUPPLIER", Long.toString(id), "SUCCESS",
+                "Created supplier " + created.companyName() + ".", Map.of("companyName", created.companyName())));
+        return created;
     }
 
     @Transactional
-    Supplier update(long id, SupplierInput input) {
+    Supplier update(long id, SupplierInput input, String actor) {
         find(id);
 
         try {
@@ -107,11 +117,15 @@ class SupplierService {
             );
         }
 
-        return find(id);
+        Supplier updated = find(id);
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "SUPPLIER_UPDATED", "SUPPLIER", Long.toString(id), "SUCCESS",
+                "Updated supplier " + updated.companyName() + ".", Map.of("companyName", updated.companyName())));
+        return updated;
     }
 
     @Transactional
-    Supplier deactivate(long id) {
+    Supplier deactivate(long id, String actor) {
         Supplier supplier = find(id);
 
         if ("ACTIVE".equals(supplier.status())) {
@@ -122,13 +136,17 @@ class SupplierService {
                     """)
                     .param("id", id)
                     .update();
+            audit.publish(SecurityAuditEvent.of(
+                    actor, "PROCUREMENT", "SUPPLIER_DEACTIVATED", "SUPPLIER", Long.toString(id), "SUCCESS",
+                    "Deactivated supplier " + supplier.companyName() + ".", Map.of()));
         }
 
         return find(id);
     }
+
     @Transactional
-    Supplier reactivate(long id) {
-        find(id);
+    Supplier reactivate(long id, String actor) {
+        Supplier existing = find(id);
 
         db.sql("""
                 UPDATE suppliers
@@ -138,6 +156,9 @@ class SupplierService {
                 .param("id", id)
                 .update();
 
+        audit.publish(SecurityAuditEvent.of(
+                actor, "PROCUREMENT", "SUPPLIER_REACTIVATED", "SUPPLIER", Long.toString(id), "SUCCESS",
+                "Reactivated supplier " + existing.companyName() + ".", Map.of()));
         return find(id);
     }
 

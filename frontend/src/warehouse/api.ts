@@ -35,7 +35,7 @@ export type Overview = {
   canCreate: boolean;
   developmentData: boolean;
   stock: {
-    inventoryValue: number;
+    inventoryValue?: number | null;
     materialSkus: number;
     reservedSkus: number;
     availableSkus: number;
@@ -66,7 +66,7 @@ export type StockPosition = {
   incoming: number;
   outgoing: number;
   reorderLevel: number;
-  inventoryValue: number;
+  inventoryValue?: number | null;
 };
 export type Movement = {
   id: number;
@@ -95,9 +95,46 @@ export class ApiError extends Error {
   }
 }
 
+export type Session = {
+  warehouses: boolean;
+  projects: boolean;
+  suppliers: boolean;
+  purchaseOrders: boolean;
+  purchaseOrderRead: boolean;
+  purchaseOrderManage: boolean;
+  purchaseOrderApprove: boolean;
+  grns: boolean;
+  grnManage: boolean;
+  customers: boolean;
+  customerManage: boolean;
+  quotations: boolean;
+  quotationManage: boolean;
+  salesOrders: boolean;
+  salesOrderManage: boolean;
+  analytics: boolean;
+  analyticsManage: boolean;
+  supplierPortal: boolean;
+  customerPortal: boolean;
+  supplierPortalId: number | null;
+  customerPortalId: number | null;
+  canCreate: boolean;
+  canManage: boolean;
+  admin?: boolean;
+  catalog?: boolean;
+  canManageCatalog?: boolean;
+  inventory?: boolean;
+  developmentData: boolean;
+};
+
 export const AccessContext = createContext('');
 
-export async function apiResponse(path: string, token: string, options: RequestInit = {}) {
+let tokenRefresher: (() => Promise<string | null>) | null = null;
+
+export function registerTokenRefresher(refresher: (() => Promise<string | null>) | null) {
+  tokenRefresher = refresher;
+}
+
+export async function apiResponse(path: string, token: string, options: RequestInit = {}, retried = false): Promise<Response> {
   const headers = new Headers(options.headers);
   headers.set('Authorization', 'Bearer ' + token);
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
@@ -107,6 +144,12 @@ export async function apiResponse(path: string, token: string, options: RequestI
   } catch (error) {
     if (options.signal?.aborted) throw error;
     throw new ApiError(0, 'The API could not be reached. Check that it is running and try again.');
+  }
+  if (response.status === 401 && !retried && tokenRefresher) {
+    const nextToken = await tokenRefresher();
+    if (nextToken) {
+      return apiResponse(path, nextToken, options, true);
+    }
   }
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}));

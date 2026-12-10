@@ -4,7 +4,7 @@ import { AccessContext, quantity, queryPath, useResource } from '../warehouse/ap
 import { Feedback, Loading } from '../warehouse/ui';
 import { downloadExport, formatMoney } from '../shared/exportDownload';
 
-type NamedMetric = { label: string; count: number; value: number };
+type NamedMetric = { label: string; count: number; value?: number | null };
 type TopProduct = { variantId: number; sku: string; material: string; unitsSold: number; revenue: number };
 type TopCustomer = { customerId: number; code: string; companyName: string; orderCount: number; revenue: number };
 type TrendPoint = { date: string; orderCount: number; revenue: number };
@@ -21,7 +21,7 @@ type AnalyticsOverview = {
   quoteConversionRate: number;
   fulfillmentRate: number;
   procurementSpend: number;
-  totalInventoryValue: number;
+  totalInventoryValue?: number | null;
   totalPhysicalUnits: number;
   totalAvailableUnits: number;
   totalReservedUnits: number;
@@ -44,7 +44,7 @@ function BarPanel({ title, items, moneyValues = true, fillClass = '' }: {
   moneyValues?: boolean;
   fillClass?: string;
 }) {
-  const max = Math.max(1, ...items.map((i) => i.value));
+  const max = Math.max(1, ...items.map((i) => i.value ?? i.count ?? 0));
   return (
     <section className="panel">
       <div className="panel-header"><h2>{title}</h2></div>
@@ -52,17 +52,22 @@ function BarPanel({ title, items, moneyValues = true, fillClass = '' }: {
         <p className="empty">No data recorded in this range.</p>
       ) : (
         <div className="bar-list">
-          {items.map((item) => (
-            <div className="bar-row" key={item.label}>
-              <div className="bar-label">
-                <span><strong>{item.label.replaceAll('_', ' ')}</strong> ({item.count})</span>
-                <span>{moneyValues ? formatMoney(item.value) : quantity(item.value)}</span>
+          {items.map((item) => {
+            const metricVal = item.value;
+            const restricted = moneyValues && metricVal == null;
+            const fillNumerator = metricVal != null ? metricVal : item.count;
+            return (
+              <div className="bar-row" key={item.label}>
+                <div className="bar-label">
+                  <span><strong>{item.label.replaceAll('_', ' ')}</strong> ({item.count})</span>
+                  <span>{restricted ? 'Restricted' : (moneyValues ? formatMoney(metricVal) : quantity(metricVal ?? 0))}</span>
+                </div>
+                <div className="bar-track">
+                  <div className={`bar-fill ${fillClass}`} style={{ width: `${Math.max(4, (fillNumerator / max) * 100)}%` }} />
+                </div>
               </div>
-              <div className="bar-track">
-                <div className={`bar-fill ${fillClass}`} style={{ width: `${Math.max(4, (item.value / max) * 100)}%` }} />
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </section>
@@ -133,8 +138,13 @@ export default function SalesInventoryAnalytics() {
         </div>
         <div className="metric">
           <div className="metric-label"><Package size={16} aria-hidden="true" /> Inventory Valuation</div>
-          <div className="metric-value">{formatMoney(value.totalInventoryValue)}</div>
-          <div className="muted">{quantity(value.totalAvailableUnits)} avail / {quantity(value.totalPhysicalUnits)} physical</div>
+          <div className="metric-value">
+            {value.totalInventoryValue == null ? 'Restricted' : formatMoney(value.totalInventoryValue)}
+          </div>
+          <div className="muted">
+            {value.totalInventoryValue == null ? 'Requires inventory.cost.read · ' : ''}
+            {quantity(value.totalAvailableUnits)} avail / {quantity(value.totalPhysicalUnits)} physical
+          </div>
         </div>
         <div className="metric">
           <div className="metric-label">Procurement Spend ({value.periodDays}d)</div>
