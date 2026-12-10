@@ -103,7 +103,7 @@ class ReservationService {
             throw conflict("This BOM item already has an active reservation at that bin. Edit the existing reservation.");
         }
         inventory.lockWarehouses(List.of(site),true);
-        inventory.adjust(input.positionId(),input.quantity());
+        inventory.adjust(input.positionId(),input.quantity(),actor);
         adjustLine(line.id(),input.quantity());
         var generated = new GeneratedKeyHolder();
         db.sql("""
@@ -133,7 +133,7 @@ class ReservationService {
         var delta = input.quantity().subtract(current.quantity());
         checkQuantity(line(project.id(),current.bomId()),input.quantity(),delta);
         inventory.lockWarehouses(List.of(current.warehouseId()),delta.signum() > 0);
-        inventory.adjust(current.positionId(),delta);
+        inventory.adjust(current.positionId(),delta,actor);
         adjustLine(current.bomId(),delta);
         db.sql("""
                 UPDATE stock_reservations SET quantity=:quantity,expires_at=:expiry,
@@ -224,7 +224,7 @@ class ReservationService {
                 """).param("actor",actor).param("reason","Reservation " + state.name().toLowerCase(java.util.Locale.ROOT))
                 .param("id",current.id()).update();
         var delta = current.quantity().negate();
-        inventory.adjust(current.positionId(),delta);
+        inventory.adjust(current.positionId(),delta,actor);
         adjustLine(current.bomId(),delta);
         db.sql("UPDATE stock_reservations SET status=:status,updated_at=UTC_TIMESTAMP(6),version=version+1 WHERE id=:id")
                 .param("status",state.name()).param("id",current.id()).update();

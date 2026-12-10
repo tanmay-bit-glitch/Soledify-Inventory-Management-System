@@ -6,11 +6,21 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.server.ResponseStatusException;
 
-record WarehouseScope(boolean all, boolean manages, List<Long> ids, String actor) {
-    static WarehouseScope from(JwtAuthenticationToken authentication) {
+public record WarehouseScope(boolean all, boolean manages, boolean canCreate, boolean canViewCost, List<Long> ids, String actor) {
+    public WarehouseScope(boolean all, boolean manages, List<Long> ids, String actor) {
+        this(all, manages, false, false, ids, actor);
+    }
+
+    public WarehouseScope(boolean all, boolean manages, boolean canViewCost, List<Long> ids, String actor) {
+        this(all, manages, false, canViewCost, ids, actor);
+    }
+
+    public static WarehouseScope from(JwtAuthenticationToken authentication) {
         return new WarehouseScope(
                 hasPermission(authentication, "warehouse.all"),
                 hasPermission(authentication, "warehouse.manage"),
+                hasPermission(authentication, "warehouse.create"),
+                hasPermission(authentication, "inventory.cost.read"),
                 WarehouseSecurity.claims(authentication.getToken(), "warehouse_ids").stream()
                         .filter(value -> value instanceof Integer || value instanceof Long)
                         .map(value -> ((Number) value).longValue())
@@ -20,30 +30,38 @@ record WarehouseScope(boolean all, boolean manages, List<Long> ids, String actor
                 authentication.getName());
     }
 
-    boolean canAccess(long warehouseId) {
+    public boolean canAccess(long warehouseId) {
         return all || ids.contains(warehouseId);
     }
 
-    String condition(String column) {
+    public String condition(String column) {
         if (all) {
             return "1 = 1";
         }
         return ids.isEmpty() ? "1 = 0" : column + " IN (:warehouseIds)";
     }
 
-    Map<String, Object> parameters() {
+    public Map<String, Object> parameters() {
         return all || ids.isEmpty() ? Map.of() : Map.of("warehouseIds", ids);
     }
 
-    void requireAccess(long warehouseId) {
+    public void requireAccess(long warehouseId) {
         if (!canAccess(warehouseId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Warehouse not found.");
         }
     }
 
-    void requireCreation() {
-        if (!all) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Creating a warehouse requires access to all warehouses.");
+    public void requireNullableAccess(Long warehouseId, String notFoundMessage) {
+        if (warehouseId != null) {
+            requireAccess(warehouseId);
+        } else if (!all) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, notFoundMessage);
+        }
+    }
+
+    public void requireCreation() {
+        if (!canCreate) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Creating a warehouse requires the warehouse.create permission.");
         }
     }
 

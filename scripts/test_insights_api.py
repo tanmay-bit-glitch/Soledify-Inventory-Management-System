@@ -12,7 +12,7 @@ from test_warehouse_api import CONFIG
 
 class InsightsApi(unittest.TestCase):
     def setUp(self):
-        self.manager = access("project.manage","project.all","bom.manage","warehouse.read","warehouse.all","transfer.create")
+        self.manager = access("project.manage","project.create","project.all","bom.manage","warehouse.read","warehouse.all","transfer.create")
         warehouses = call("GET","/api/warehouses?size=100",self.manager)[1]
         self.sites = {site["code"]:site["id"] for site in warehouses["items"]}
 

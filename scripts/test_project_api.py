@@ -13,7 +13,7 @@ def access(*permissions, subject="project-test", ids=()):
 
 class ProjectApi(unittest.TestCase):
     def test_scope_validation_and_revision(self):
-        manager = access("project.all", "project.manage")
+        manager = access("project.all", "project.manage", "project.create")
         reader = access("project.all", "project.read")
         data = dict(code="TEST-" + uuid.uuid4().hex[:10], name="Solar trial", site="Example site",
                     managerName="Test Manager", managerSubject="Test-Manager", capacity=1.25, capacityUnit="MW",
@@ -46,6 +46,32 @@ class ProjectApi(unittest.TestCase):
         self.assertEqual(call("PUT", path, own, update)[0], 409)
         self.assertEqual(call("GET", path + "/activity", reader)[1]["total"], 2)
         self.assertEqual(call("GET", base + "?status=PLANNING", scoped)[1]["total"], 0)
+
+        # project.all + project.manage without project.create -> 403
+        no_create = access("project.all", "project.manage")
+        self.assertFalse(call("GET", base + "/overview", no_create)[1]["canCreate"])
+        self.assertEqual(call("POST", base, no_create, data)[0], 403)
+
+        # project.create without project.all defaults manager_subject to creator and grants manager visibility
+        scoped_pm = access("project.read", "project.manage", "project.create", subject="scoped-pm")
+        self.assertTrue(call("GET", base + "/overview", scoped_pm)[1]["canCreate"])
+        scoped_payload = {
+            "code": "SCOPED-" + uuid.uuid4().hex[:8],
+            "name": "Scoped Creator Project",
+            "site": "Pune Site",
+            "capacity": 2.5,
+            "capacityUnit": "KW",
+            "startDate": "2027-01-01",
+            "deadline": "2027-02-01",
+            "status": "PLANNING",
+        }
+        # Cannot assign another manager without project.all
+        self.assertEqual(call("POST", base, scoped_pm, {**scoped_payload, "managerSubject": "someone-else", "managerName": "Other"})[0], 403)
+        sc_status, sc_created, sc_headers = call("POST", base, scoped_pm, scoped_payload)
+        self.assertEqual(sc_status, 201, sc_created)
+        self.assertEqual(sc_created["managerSubject"], "scoped-pm")
+        self.assertEqual(call("GET", sc_headers["Location"], scoped_pm)[0], 200)
+        self.assertEqual(call("GET", sc_headers["Location"], foreign)[0], 404)
 
 
 if __name__ == "__main__":

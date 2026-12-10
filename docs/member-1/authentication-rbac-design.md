@@ -123,7 +123,7 @@ All items below are **Approved architecture decisions**:
 4. **Refresh-Token Transport & Lifetime:** Deliver refresh tokens via `HttpOnly` cookie (`Secure` in production, `SameSite=Lax` where compatible, restricted `Path=/api/auth`, cleared on logout), protected against CSRF via `Origin`/`Referer` validation on `/api/auth/refresh` and `/api/auth/logout`; 7-day (`P7D`) configurable initial default lifetime; hashed storage + rotation + reuse detection.
 5. **Initial Administrator Bootstrap:** Controlled, auditable first-admin creation with zero hardcoded default passwords and zero committed credentials (separate dev vs production flows).
 6. **Frontend:** Standard username/password login UI while preserving `"Access token"` and `"Open workspace"` selectors for the secondary development flow and Playwright compatibility.
-7. **Database Migrations:** New Flyway migrations begin at `V12+`; `V1`–`V11` remain untouched.
+7. **Database Migrations:** `V1`–`V11` remain untouched; `V12` is reserved for Member 2 supplier management; Member 1's core identity/RBAC schema lives at `V13__core_identity_rbac.sql`; planned coordinated additions (`role_permissions` seed, `audit_logs`, etc.) begin at `V14+`.
 
 ---
 
@@ -358,9 +358,9 @@ erDiagram
   4. Otherwise mark old row `revoked_at = UTC_TIMESTAMP(6)` (`revoked_reason = 'ROTATED'`), insert new row in same `family_id` (`replaced_by_id`), re-query user's **current** active roles, permissions, and warehouse/project scopes, issue fresh 15-minute access JWT + rotated cookie.
 
 ### 8.3 Initial Administrator Bootstrap (**Approved architecture decision** + **Proposed implementation detail**)
-- **No hardcoded default passwords and no committed credentials.** No `INSERT INTO users` in `V12`.
+- **No hardcoded default passwords and no committed credentials.** No `INSERT INTO users` in `V13__core_identity_rbac.sql`.
 - **Development (`dev` profile):**
-  - `db/dev/R__sample_core_users.sql` may insert fictional `DEMO` / `dev-*` users (matching `dev-warehouse-manager`, `dev-project-manager`, `dev-priya`, `dev-arjun`, `dev-meera`) **only** with either a local dev-only setup or disabled password login unless explicitly configured via `SOLEDIFY_DEV_ADMIN_PASSWORD` / bootstrap command. **Proposed implementation detail:** Even in `dev`, generate/set local admin password via environment variable or bootstrap CLI rather than committing a known password in `V12`.
+  - `db/dev/R__sample_core_users.sql` may insert fictional `DEMO` / `dev-*` users (matching `dev-warehouse-manager`, `dev-project-manager`, `dev-priya`, `dev-arjun`, `dev-meera`) **only** with either a local dev-only setup or disabled password login unless explicitly configured via `SOLEDIFY_DEV_ADMIN_PASSWORD` / bootstrap command. **Proposed implementation detail:** Even in `dev`, generate/set local admin password via environment variable or bootstrap CLI rather than committing a known password in `V13` or repeatable seeds.
 - **Production / Clean Database Bootstrap:**
   - Provide a controlled one-time Spring `ApplicationRunner` / CLI bootstrap mode triggered only when:
     1. `users` table has **zero** `SUPER_ADMIN` accounts (`COUNT(*) = 0`), AND
@@ -424,14 +424,10 @@ erDiagram
 
 ---
 
-## 13. Member 2 Integration Points
+## 13. Member 2 Integration Points *(Updated Batch 1 — 2026-12-10)*
 
-- **Known unknowns (not present in repository):** Member 2's permissions, commercial endpoints, and tables are still being developed locally by Member 2.
-- **Open integration seams:**
-  1. `permissions` table & `V12+` seed model accept additional M2 permission rows without code changes.
-  2. `Procurement Manager` and `Sales Executive` roles exist in `roles`, ready for M2 permission assignment once agreed.
-  3. `WarehouseSecurity` filter chain will expose M2 route matchers cleanly alongside M1 and M3.
-  4. Member 2 can call `GET /api/auth/me` / `GET /api/workspace` and read `auth.getName()` (`users.subject`) for actor identity and audit correlation.
+- **Integrated Shared Foundation & Batch 2 Workflows:** M2 modules (`supplier`, `purchase`, `grn`, `customer`, `sales`, `analytics`, `portal`, `export`) and all **`17` M2 permissions** are integrated into `WarehouseSecurity` (preserving M1 multi-issuer `JwtDecoder` + `LocalTokenValidator`), `WorkspaceAccess`, fail-closed `PortalService`, `V14__rbac_permissions_seed.sql` + `V15__persistent_audit_logs.sql` + `V18`–`V21` (`V21.employees.user_id` -> `users(id)`), authoritative `InventoryStockService` calls from `GrnService` and `SalesOrderService`, M2 `WarehouseScope` & `DEC-10` cost gating, `GET /api/audit-events` (`audit.read`/`roles.manage`), and `GET /api/dashboard/summary`.
+- **Remaining Policy Gates:** `SUPER_ADMIN` receives all `42` active system permissions via `V14`, while operational M2 role grants (`PROCUREMENT_MANAGER`, `SALES_EXECUTIVE`), `inventory.receive`/`issue`, `inventory.adjust` (`DEC-01`), non-admin `audit.read` (`DEC-12`), and optional `V16`/`V17` migrations remain deferred until explicit policy/schema sign-off.
 
 ---
 
@@ -470,7 +466,7 @@ erDiagram
 The Phase 1 Authentication, RBAC Runtime, Session Management, Bootstrap, Audit Abstraction, and Frontend UI milestone has been implemented in the modular monolith while leaving `V1`–`V11` and M2's `V12__supplier_management.sql` untouched (`V13__core_identity_rbac.sql` SQL unchanged at `SHA-256: 7D297B8A90A5EEB558186DC9B75456F48291C2BCA6899961A9A9D7BC2AA46D97`), without creating `V14`–`V17` yet, and without modifying the running `soledify` development database or rewriting any existing Flyway history. *(Historical Phase 1 isolated DB tests ran against pre-coordination `V12` ordering and must be re-verified on combined `V12 (M2) -> V13 (M1)` fresh and upgrade schemas after integration.)*
 
 ### Implemented Files
-- **Audit Abstraction (`com.soledify.audit`):** `SecurityAuditEvent.java`, `AuditEventPublisher.java`, `SpringSecurityAuditPublisher.java` (structured SLF4J audit logging + Spring `ApplicationEventPublisher` hook ready for future persistent `audit_logs` table).
+- **Audit Persistence & Retrieval (`com.soledify.audit` & `V15__persistent_audit_logs.sql`):** `SecurityAuditEvent.java`, `AuditEventPublisher.java`, `SpringSecurityAuditPublisher.java` (structured SLF4J audit logging + sanitized `audit_logs` DB persistence), `AuditService.java`, `AuditController.java` (`GET /api/audit-events` gated to `audit.read`/`roles.manage`).
 - **Backend Auth & RBAC (`com.soledify.auth`):** `AuthProperties.java`, `LocalTokenValidator.java`, `AuthModels.java`, `AuthValidation.java`, `PasswordConfig.java`, `AuthRepository.java`, `JwtTokenService.java`, `AuthService.java`, `RbacAdminService.java`, `InitialAdminBootstrap.java`, `AuthController.java`, `UserController.java`, `RoleController.java`, `PermissionController.java`.
 - **Shared Security & Configuration:** `WarehouseSecurity.java` (multi-issuer `JwtDecoder` routing `AUTH_JWT_ISSUER`, `JWT_ISSUER`, and `dev` `soledify-development` plus explicit route authorization), `WorkspaceAccess.java` (added `boolean admin` while keeping all 5 existing fields), `application.properties`, `.env.example`.
 - **Frontend Auth & Admin UI (`frontend/src/`):** `auth/api.ts`, `auth/SignInPage.tsx`, `auth/AccountPage.tsx`, `admin/UsersPage.tsx`, `admin/RolesPage.tsx`, `warehouse/api.ts` (`registerTokenRefresher` `401` single-flight retry hook), `main.tsx` (silent initial refresh, `AuthContext`, preserved `"Access token"` / `"Open workspace"` controls), `styles.css`.

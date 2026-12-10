@@ -138,16 +138,19 @@ Seeded verbatim with case-sensitive codes:
 
 ---
 
-## 6. Agreed Coordinated Migration Registry & Outstanding Gates
+## 6. Coordinated Migration Sequence & Batch 1 Verification (`V12`–`V21`)
 
 | Version | Migration | Owner | Status |
 | :---: | :--- | :---: | :--- |
-| `V12` | `V12__supplier_management.sql` (`checksum: -742688077`, `SHA-256: 6EFDFB2D43003156FD56F4E309D8914C1A375588E3A88EFF7E1987EBB0BC4B09`) | M2 | Existing M2 baseline; preserve exact file |
-| `V13` | `V13__core_identity_rbac.sql` (`SHA-256: 7D297B8A90A5EEB558186DC9B75456F48291C2BCA6899961A9A9D7BC2AA46D97`) | M1 | Existing SQL renamed byte-for-byte; contents unchanged |
-| `V14` | Track A RBAC permission seeds (incl. M2 exact supplier permission definitions & descriptions; role grants kept separate) | Coordinated | Planned; **not created** |
-| `V15` | Audit logs | M1 | Planned; **not created** |
-| `V16` | Catalogue lifecycle extensions | M1 | Planned; **not created** |
-| `V17` | Inventory service ledger | M1 | Planned; **not created** |
+| `V12` | `V12__supplier_management.sql` (`checksum: -742688077`, `SHA-256: 6EFDFB2D43003156FD56F4E309D8914C1A375588E3A88EFF7E1987EBB0BC4B09`) | M2 | **Integrated & Verified** (exact baseline preserved) |
+| `V13` | `V13__core_identity_rbac.sql` (`checksum: -1290946277`, `SHA-256: 7D297B8A90A5EEB558186DC9B75456F48291C2BCA6899961A9A9D7BC2AA46D97`) | M1 | **Integrated & Verified** (contents unchanged) |
+| `V14` | [V14__rbac_permissions_seed.sql](../../backend/src/main/resources/db/migration/V14__rbac_permissions_seed.sql) (`checksum: 916237036`) | Shared/M1 | **Created & Verified** (`42` total permissions across `V13+V14`; approved `SUPER_ADMIN` & M1/M3 baseline grants seeded; M2 operational grants & deferred `DEC-01`/`DEC-03`/`DEC-12` left unassigned) |
+| `V15` | `V15__persistent_audit_logs.sql` (`checksum: -464963168`) | M1 | **Created & Verified** (`audit_logs` table + indexes; sanitized persistence behind `AuditEventPublisher` and scoped `GET /api/audit-events`) |
+| `V16` | Catalogue lifecycle extensions | M1 | Planned (`GATE-07`, optional); slot reserved (not created) |
+| `V17` | Inventory service ledger & idempotency | M1 | Planned (`GATE-08`, optional); slot reserved (not created) |
+| `V18` | `V18__purchase_orders.sql` *(formerly M2 `V13`)* | M2 | **Integrated & Verified** (`checksum: 1908632940`) |
+| `V19` | `V19__purchase_order_enhancements_and_grn.sql` *(formerly M2 `V14`)* | M2 | **Integrated & Verified** (`checksum: 1053357247`) |
+| `V20` | `V20__customers_quotations_sales_orders.sql` *(formerly M2 `V15`)* | M2 | **Integrated & Verified** (`checksum: 1958808940`) |
+| `V21` | `V21__performance_and_portal_records.sql` *(formerly M2 `V16`)* | M2 | **Integrated & Verified** (`checksum: 612232256`; associates `employees.user_id` -> `users(id)`) |
 
-1. Execute combined fresh-install and upgrade migration verification once Member 2's `V12__supplier_management.sql` and Member 1's `V13__core_identity_rbac.sql` are integrated on a clean database (`V14`–`V17` remain planning entries only).
-2. Finalize `V14` permission definitions (including Member 2's exact supplier permission codes and descriptions) separately from `role_permissions` role grants.
+- Verified fresh install (`soledify_auth_test:3307`, `25` Flyway entries `V1`–`V15`, `V18`–`V21` + `6` repeatable seeds) and `V1`–`V11` -> `V12`–`V15`, `V18`–`V21` upgrade (`soledify_auth_upgrade_test:3307`, `25` entries) on isolated MySQL 8.4 schemas without touching main `3307/soledify`.

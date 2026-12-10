@@ -13,7 +13,7 @@ from test_warehouse_api import ORIGIN, call
 
 class BomApi(unittest.TestCase):
     def setUp(self):
-        self.manager = access("project.all", "project.manage", "bom.manage", "warehouse.read", "warehouse.all")
+        self.manager = access("project.all", "project.manage", "project.create", "bom.manage", "warehouse.read", "warehouse.all")
         self.reader = access("project.all", "project.read")
         status, project, _ = call("POST", "/api/projects", self.manager, dict(
             code="BOM-" + uuid.uuid4().hex[:10], name="Solar BOM test", site="Example site",

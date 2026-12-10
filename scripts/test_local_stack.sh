@@ -119,6 +119,7 @@ start_api soledify dev latest development
 python3 -m unittest discover -s scripts -p 'test_*_api.py' -v
 
 export WAREHOUSE_E2E_MANAGER_TOKEN=$(python3 scripts/warehouse_token.py)
+export WAREHOUSE_E2E_APPROVER_TOKEN=$(python3 scripts/warehouse_token.py --subject dev-warehouse-approver)
 export WAREHOUSE_E2E_READER_TOKEN=$(python3 scripts/warehouse_token.py --read-only)
 export SOLEDIFY_E2E_PROJECT_TOKEN=$(python3 scripts/warehouse_token.py --projects-only)
 cd frontend

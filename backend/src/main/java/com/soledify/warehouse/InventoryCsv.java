@@ -11,16 +11,27 @@ import java.util.stream.Stream;
 public final class InventoryCsv {
     private InventoryCsv() {}
 
-    static void write(OutputStream output, Stream<StockPosition> rows, String currency) throws IOException {
+    static void write(OutputStream output, Stream<StockPosition> rows, String currency, boolean includeCost) throws IOException {
         Writer writer = new OutputStreamWriter(output, StandardCharsets.UTF_8);
-        csvRow(writer, "SKU", "Material", "Category", "Bin", "Unit", "Physical", "Unavailable", "Reserved",
-                "Available", "Incoming", "Outgoing", "Reorder level", "Inventory value (" + currency + ")");
+        if (includeCost) {
+            csvRow(writer, "SKU", "Material", "Category", "Bin", "Unit", "Physical", "Unavailable", "Reserved",
+                    "Available", "Incoming", "Outgoing", "Reorder level", "Inventory value (" + currency + ")");
+        } else {
+            csvRow(writer, "SKU", "Material", "Category", "Bin", "Unit", "Physical", "Unavailable", "Reserved",
+                    "Available", "Incoming", "Outgoing", "Reorder level");
+        }
         var iterator = rows.iterator();
         while (iterator.hasNext()) {
             var item = iterator.next();
-            csvRow(writer, item.sku(), item.material(), item.category(), item.location(), item.unit(), item.physical(),
-                    item.unavailable(), item.reserved(), item.available(), item.incoming(), item.outgoing(),
-                    item.reorderLevel(), item.inventoryValue());
+            if (includeCost) {
+                csvRow(writer, item.sku(), item.material(), item.category(), item.location(), item.unit(), item.physical(),
+                        item.unavailable(), item.reserved(), item.available(), item.incoming(), item.outgoing(),
+                        item.reorderLevel(), item.inventoryValue());
+            } else {
+                csvRow(writer, item.sku(), item.material(), item.category(), item.location(), item.unit(), item.physical(),
+                        item.unavailable(), item.reserved(), item.available(), item.incoming(), item.outgoing(),
+                        item.reorderLevel());
+            }
         }
         writer.flush();
     }

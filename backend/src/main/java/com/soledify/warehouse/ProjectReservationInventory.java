@@ -1,5 +1,7 @@
 package com.soledify.warehouse;
 
+import com.soledify.inventory.InventoryModels;
+import com.soledify.inventory.InventoryStockService;
 import java.math.BigDecimal;
 import java.util.List;
 import org.springframework.http.HttpStatus;
@@ -8,15 +10,17 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.stereotype.Repository;
 import org.springframework.web.server.ResponseStatusException;
 
-// This adapter and transfers use the same position balance and conditional stock update.
+// Delegates project stock reservations and dispatches to Member 1's shared inventory service.
 @Repository
 public class ProjectReservationInventory {
     public record Position(long id, long warehouseId, String warehouse, String bin, BigDecimal available) {}
 
     private final JdbcClient db;
+    private final InventoryStockService stockService;
 
-    ProjectReservationInventory(JdbcClient db) {
+    ProjectReservationInventory(JdbcClient db, InventoryStockService stockService) {
         this.db = db;
+        this.stockService = stockService;
     }
 
     public List<Long> visibleWarehouseIds(JwtAuthenticationToken auth) {
@@ -61,30 +65,14 @@ public class ProjectReservationInventory {
         }
     }
 
-    public void adjust(long positionId, BigDecimal delta) {
+    public void adjust(long positionId, BigDecimal delta, String actor) {
         if (delta.signum() == 0) return;
-        int updated = db.sql("""
-                UPDATE warehouse_inventory_positions SET reserved=reserved+:delta WHERE id=:position
-                    AND reserved+:delta BETWEEN 0 AND physical-unavailable
-                """).param("position",positionId).param("delta",delta).update();
-        if (updated != 1) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"The stock position does not have enough available stock for this change.");
-        }
+        stockService.reserveStock(new InventoryModels.ReserveCommand(positionId, delta, actor));
     }
 
     public void dispatch(long positionId, BigDecimal quantity, String reference, String actor) {
-        int changed = db.sql("""
-                UPDATE warehouse_inventory_positions SET physical=physical-:quantity,reserved=reserved-:quantity
-                WHERE id=:position AND reserved>=:quantity AND physical-unavailable>=:quantity
-                """).param("position",positionId).param("quantity",quantity).update();
-        if (changed != 1) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"The bin no longer has enough eligible reserved stock.");
-        }
-        db.sql("""
-                INSERT INTO warehouse_stock_movements (position_id,movement_type,quantity_delta,reference,actor)
-                VALUES (:position,'PROJECT_DISPATCH',:delta,:reference,:actor)
-                """).param("position",positionId).param("delta",quantity.negate()).param("reference",reference)
-                .param("actor",actor).update();
+        stockService.consumeReservedStock(new InventoryModels.ConsumeReservedCommand(
+                positionId, quantity, InventoryModels.MovementType.PROJECT_DISPATCH, reference, actor));
     }
 
     private static ResponseStatusException positionUnavailable() {

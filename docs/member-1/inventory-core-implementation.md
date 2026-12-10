@@ -94,16 +94,16 @@ All integration suites ran exclusively against isolated MySQL 8.4 `soledify_auth
 
 ---
 
-## 6. M2 & M3 Integration Seams (Deferred Beyond Phase 3)
+## 6. M2 & M3 Integration Seams (Completed in Phase 4 & Integration Batch 2)
 
-- **Phase 4 (M3 Cutover):** Refactor M3's `LocalWarehouseInventory`, `LocalTransferInventory`, and `ProjectReservationInventory` to delegate stock mutations to `InventoryStockService`, while executing M3 security alignment (`DEC-06`, `DEC-07`, `DEC-09`, `DEC-10`) and full `R__sample_*` regression suites.
-- **Phase 5B (M2 Cutover):** Connect GRN receipts to `InventoryStockService.receiveStock` and Sales issues to `InventoryStockService.issueStock(SALE)` once M2 branch and `DEC-03` contracts are synchronized.
+- **Phase 4 (M3 Cutover):** Refactored M3's `LocalTransferInventory` and `ProjectReservationInventory` to delegate stock mutations to `InventoryStockService`, while executing M3 security alignment (`DEC-06`, `DEC-07`, `DEC-09`, `DEC-10`) and full `R__sample_*` regression suites.
+- **Integration Batch 2 (M2 Cutover):** Replaced all direct `warehouse_inventory_positions` and `warehouse_stock_movements` SQL mutations in `GrnService.post()` and `SalesOrderService` (`confirm`/`ship`/`cancel`) with `InventoryStockService.receiveStock`, `reserveStock`, and `consumeReservedStock(SALE)` (zero direct stock SQL remains outside `InventoryRepository`), added `WarehouseScope` & `DEC-10` gating across M2, and preserved existing position `unit_cost` rules.
 
 ---
 
-## 7. Known Limitation — Durable DB Idempotency & Ledger Extension Proposal (`V17` Planned Only — Not Created)
+## 7. Known Limitation — Durable DB Idempotency & Ledger Extension Proposal (`V17` Evaluated & Deferred)
 
-Under the coordinated Flyway sequence (`V12` M2 supplier baseline, `V13` M1 core identity, `V14` Track A RBAC seeds, `V15` audit logs, `V16` catalogue lifecycle), planned `V17` covers durable stock idempotency and ledger metadata (**not created in this task**). **`V3.warehouse_stock_movements` has no unique `request_key` column or `stock_operation_requests` table today.** Durable idempotency replay / `409 Conflict` payload-mismatch detection across caller retries cannot be persisted at the database layer until `V17` is created and integrated.
+Under the coordinated Flyway sequence (`V12` M2 supplier baseline, `V13` M1 core identity, `V14` Track A RBAC seeds, `V15` persistent audit logs, `V16` reserved catalogue lifecycle, `V18`–`V21` M2 schema), planned `V17` covers durable stock idempotency and ledger metadata (**evaluated in Batch 2 and intentionally deferred without creating the file**). **`V3.warehouse_stock_movements` has no unique `request_key` column or `stock_operation_requests` table today.** Existing caller row locks + transactional status guards (`DRAFT -> POSTED` in GRN, `DRAFT -> CONFIRMED` in Sales Orders, `project_material_requests`, `stock_transfer_receipts`) remain intact without adding risky mid-sprint DDL; durable replay / `409 Conflict` payload-mismatch persistence can still be added additively at reserved slot `V17`.
 
 ### Proposed Additive Migration (`V17` / `GATE-08` — Planned Only, Not Created)
 
