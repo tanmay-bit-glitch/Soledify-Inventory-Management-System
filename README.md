@@ -2,7 +2,37 @@
 
 Soledify manages solar equipment from purchase and warehouse receipt through to a customer shipment or a solar installation project. Purchasing, sales, transfers, and project dispatch use the same stock balances and movement ledger. Teams can see what is physically on hand, what is already committed, and what is available to use.
 
-[Features](#features) · [Run locally](#run-locally) · [Demo walkthrough](#demo-walkthrough) · [Architecture](#architecture) · [Roles and access](#roles-and-access) · [Testing](#testing)
+[Dashboard and charts](#dashboard-and-charts) · [Download the operations PDF](#download-the-operations-pdf) · [Features](#features) · [Run locally](#run-locally) · [Demo walkthrough](#demo-walkthrough) · [Architecture](#architecture) · [Roles and access](#roles-and-access) · [Testing](#testing)
+
+## Dashboard and charts
+
+After signing in, open **Dashboard** from the **Operations** group. On a phone, the menu button opens the grouped navigation. The dashboard shows the warehouses and projects your account can access. Its operations summary brings together stock, procurement, sales, project allocations, and catalogue figures.
+
+![Soledify dashboard with grouped navigation, warehouse metrics, stock comparison bars, and an on-hand allocation pie chart](docs/screenshots/operations-dashboard.webp)
+
+Use **Stock by status** to compare physical, available, reserved, incoming, and outgoing units. Use **On-hand stock allocation** to see how physical stock is divided. In the sample above, the 1,723 units on hand consist of 1,262.5 available, 450.5 reserved, and 10 unavailable. Incoming and outgoing quantities appear in the bar chart.
+
+| Open this screen | What the chart tells you |
+| --- | --- |
+| **Sales & Inventory** | Compare daily sales order value, inspect exact amounts under **Daily figures**, or see the share of orders in each status. Use the period and warehouse filters to narrow the view. |
+| **Slow/Dead Stock** | See what share of stock positions have healthy turnover, are slow-moving, or are classified as dead stock. |
+| **Projects** → select a project → **Material readiness** | See how many material lines are fully dispatched and how many still need a dispatch. |
+| **Performance** | Compare the five highest supplier or employee scores on the corresponding performance tab. |
+
+![Daily sales order value in rupees by order date, with an expandable Daily figures table](docs/screenshots/sales-trend.webp)
+
+## Download the operations PDF
+
+1. Open **Dashboard**. The **Updated** timestamp identifies the snapshot on screen. Select **Refresh** if you need the latest figures.
+2. Select **Download summary PDF**. The browser saves `soledify-operations-YYYY-MM-DD.pdf` using the displayed snapshot.
+3. The report includes the summary, stock charts when warehouse data is available, and up to eight recent stock movements with dates, SKUs, signed quantities, and references. It uses the same access permissions as the dashboard, including inventory valuation permissions.
+
+<details>
+<summary>Preview the first page of the sample PDF</summary>
+
+![First page of the operations PDF with its timestamp, stock charts, and departmental summaries](docs/screenshots/operations-pdf.webp)
+
+</details>
 
 ## Features
 
