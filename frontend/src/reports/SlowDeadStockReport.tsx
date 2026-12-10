@@ -18,8 +18,8 @@ type StockAgingItem = {
   unit: string;
   physical: number;
   available: number;
-  unitCost: number;
-  stockValue: number;
+  unitCost?: number | null;
+  stockValue?: number | null;
   lastOutboundDate: string | null;
   daysSinceLastMovement: number;
   outboundInWindow: number;
@@ -33,11 +33,11 @@ type StockAgingReport = {
   slowMaxOutbound: number;
   totalPositions: number;
   deadCount: number;
-  deadStockValue: number;
+  deadStockValue?: number | null;
   slowCount: number;
-  slowStockValue: number;
+  slowStockValue?: number | null;
   healthyCount: number;
-  healthyStockValue: number;
+  healthyStockValue?: number | null;
   items: StockAgingItem[];
 };
 
@@ -84,6 +84,8 @@ export default function SlowDeadStockReport() {
   if (error) return <Feedback error={error} retry={reload} />;
   if (!value) return <Loading>Analyzing inventory aging…</Loading>;
 
+  const costRestricted = value.deadStockValue == null && value.slowStockValue == null && value.healthyStockValue == null;
+
   return (
     <section>
       <div className="page-heading">
@@ -104,17 +106,19 @@ export default function SlowDeadStockReport() {
       <div className="metrics">
         <div className="metric">
           <div className="metric-label"><AlertTriangle size={16} aria-hidden="true" /> Dead Stock ({value.deadCount})</div>
-          <div className="metric-value">{formatMoney(value.deadStockValue)}</div>
-          <div className="muted">No outbound movement &ge; {value.deadDays} days</div>
+          <div className="metric-value">{costRestricted ? 'Restricted' : formatMoney(value.deadStockValue)}</div>
+          <div className="muted">
+            {costRestricted ? 'Requires inventory.cost.read · ' : ''}No outbound movement &ge; {value.deadDays} days
+          </div>
         </div>
         <div className="metric">
           <div className="metric-label">Slow Moving ({value.slowCount})</div>
-          <div className="metric-value">{formatMoney(value.slowStockValue)}</div>
+          <div className="metric-value">{costRestricted ? 'Restricted' : formatMoney(value.slowStockValue)}</div>
           <div className="muted">&le; {value.slowMaxOutbound} units out in {value.slowDays} days</div>
         </div>
         <div className="metric">
           <div className="metric-label">Healthy Turnover ({value.healthyCount})</div>
-          <div className="metric-value">{formatMoney(value.healthyStockValue)}</div>
+          <div className="metric-value">{costRestricted ? 'Restricted' : formatMoney(value.healthyStockValue)}</div>
         </div>
         <div className="metric">
           <div className="metric-label">Positions Analyzed</div>
@@ -181,7 +185,7 @@ export default function SlowDeadStockReport() {
                   <td><strong>{item.sku}</strong><small>{item.material}</small></td>
                   <td>{item.category}</td>
                   <td className="numeric">{quantity(item.physical)} {item.unit}</td>
-                  <td className="numeric">{formatMoney(item.stockValue)}</td>
+                  <td className="numeric">{item.stockValue == null ? 'Restricted' : formatMoney(item.stockValue)}</td>
                   <td>{item.lastOutboundDate ? formatDate(item.lastOutboundDate) : 'Never'}</td>
                   <td className="numeric">{item.daysSinceLastMovement}</td>
                   <td className="numeric">{quantity(item.outboundInWindow)}</td>

@@ -58,10 +58,11 @@ test('navigates and interacts with all Member 2 modules', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Sales Orders' })).toBeVisible();
   await expect(page.getByText('SO-DEMO-001')).toBeVisible();
 
-  // Analytics, Performance & Slow/Dead Stock
+  // Analytics, Performance & Slow/Dead Stock (manager dev token has no inventory.cost.read -> DEC-10 restricted)
   await page.getByRole('link', { name: 'Sales & Inventory' }).click();
   await expect(page.getByRole('heading', { name: 'Sales & Inventory Analytics' })).toBeVisible();
   await expect(page.getByText('Inventory Value by Category')).toBeVisible();
+  await expect(page.getByText('Restricted').first()).toBeVisible();
 
   await page.getByRole('link', { name: 'Performance' }).click();
   await expect(page.getByRole('heading', { name: 'Supplier & Employee Performance' })).toBeVisible();
@@ -72,6 +73,7 @@ test('navigates and interacts with all Member 2 modules', async ({ page }) => {
   await page.getByRole('link', { name: 'Slow/Dead Stock' }).click();
   await expect(page.getByRole('heading', { name: 'Slow & Dead Stock Reports' })).toBeVisible();
   await expect(page.getByText('DEMO-INV5-OLD')).toBeVisible();
+  await expect(page.getByText('Restricted').first()).toBeVisible();
 
   // Portals
   await page.getByRole('link', { name: 'Supplier Portal' }).click();

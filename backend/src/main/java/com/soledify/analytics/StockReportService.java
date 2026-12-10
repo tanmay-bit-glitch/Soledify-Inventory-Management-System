@@ -7,12 +7,14 @@ import com.soledify.export.DocumentExportService.MetaField;
 import com.soledify.export.DocumentExportService.ReportDocument;
 import com.soledify.export.DocumentExportService.SummaryLine;
 import com.soledify.export.DocumentExportService.TableSpec;
+import com.soledify.warehouse.WarehouseScope;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Date;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -37,7 +39,12 @@ class StockReportService {
             int slowDays,
             int deadDays,
             BigDecimal slowMaxOutbound,
-            String search) {
+            String search,
+            WarehouseScope scope) {
+        if (warehouseId != null) {
+            scope.requireAccess(warehouseId);
+        }
+        boolean includeCost = scope.canViewCost();
         int sDays = Math.max(1, Math.min(365, slowDays));
         int dDays = Math.max(sDays, Math.min(730, deadDays));
         BigDecimal threshold = (slowMaxOutbound == null || slowMaxOutbound.signum() < 0)
@@ -55,11 +62,18 @@ class StockReportService {
                 Date lastOutbound, Date firstInbound, BigDecimal outboundWindow
         ) {}
 
+        var params = new HashMap<String, Object>(scope.parameters());
+        params.put("slowStart", slowStart);
+        params.put("whId", warehouseId);
+        params.put("search", term);
+
+        String unitCostSelect = includeCost ? "pos.unit_cost" : "NULL AS unit_cost";
+        String orderClause = includeCost ? "pos.physical * pos.unit_cost DESC, pv.sku" : "pos.physical DESC, pv.sku";
         var rows = db.sql("""
                 SELECT pos.id AS position_id, w.id AS warehouse_id, w.code AS warehouse_code, w.name AS warehouse_name,
                        l.code AS bin_code, pv.id AS variant_id, pv.sku, p.name AS material, c.name AS category,
                        pv.inventory_unit AS unit, pos.physical,
-                       (pos.physical - pos.unavailable - pos.reserved) AS available, pos.unit_cost,
+                       (pos.physical - pos.unavailable - pos.reserved) AS available, %s,
                        (SELECT MAX(DATE(m.occurred_at))
                         FROM warehouse_stock_movements m
                         WHERE m.position_id = pos.id
@@ -83,25 +97,26 @@ class StockReportService {
                 WHERE w.active = TRUE
                   AND pos.physical > 0
                   AND (:whId IS NULL OR pos.warehouse_id = :whId)
+                  AND %s
                   AND LOCATE(:search, CONCAT_WS(' ', pv.sku, p.name, c.name, w.code, w.name, l.code)) > 0
-                ORDER BY pos.physical * pos.unit_cost DESC, pv.sku
-                """)
-                .param("slowStart", slowStart)
-                .param("whId", warehouseId)
-                .param("search", term)
+                ORDER BY %s
+                """.formatted(unitCostSelect, scope.condition("pos.warehouse_id"), orderClause))
+                .params(params)
                 .query(Row.class)
                 .list();
 
         var allItems = new ArrayList<StockAgingItem>();
         long deadCount = 0;
-        BigDecimal deadVal = BigDecimal.ZERO;
+        BigDecimal deadVal = includeCost ? BigDecimal.ZERO : null;
         long slowCount = 0;
-        BigDecimal slowVal = BigDecimal.ZERO;
+        BigDecimal slowVal = includeCost ? BigDecimal.ZERO : null;
         long healthyCount = 0;
-        BigDecimal healthyVal = BigDecimal.ZERO;
+        BigDecimal healthyVal = includeCost ? BigDecimal.ZERO : null;
 
         for (Row r : rows) {
-            BigDecimal stockVal = r.physical().multiply(r.unitCost()).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal stockVal = includeCost && r.unitCost() != null
+                    ? r.physical().multiply(r.unitCost()).setScale(2, RoundingMode.HALF_UP)
+                    : null;
             LocalDate lastOut = r.lastOutbound() == null ? null : r.lastOutbound().toLocalDate();
             LocalDate firstIn = r.firstInbound() == null ? null : r.firstInbound().toLocalDate();
             long daysSinceOut = lastOut != null ? ChronoUnit.DAYS.between(lastOut, today)
@@ -114,15 +129,15 @@ class StockReportService {
             switch (cls) {
                 case "DEAD" -> {
                     deadCount++;
-                    deadVal = deadVal.add(stockVal);
+                    if (includeCost && stockVal != null) deadVal = deadVal.add(stockVal);
                 }
                 case "SLOW" -> {
                     slowCount++;
-                    slowVal = slowVal.add(stockVal);
+                    if (includeCost && stockVal != null) slowVal = slowVal.add(stockVal);
                 }
                 default -> {
                     healthyCount++;
-                    healthyVal = healthyVal.add(stockVal);
+                    if (includeCost && stockVal != null) healthyVal = healthyVal.add(stockVal);
                 }
             }
 
@@ -130,7 +145,7 @@ class StockReportService {
                 allItems.add(new StockAgingItem(
                         r.positionId(), r.warehouseId(), r.warehouseCode(), r.warehouseName(), r.binCode(),
                         r.variantId(), r.sku(), r.material(), r.category(), r.unit(),
-                        r.physical(), r.available(), r.unitCost(), stockVal,
+                        r.physical(), r.available(), includeCost ? r.unitCost() : null, stockVal,
                         lastOut, daysSinceOut, r.outboundWindow(), cls, rec
                 ));
             }
@@ -139,9 +154,9 @@ class StockReportService {
         return new StockAgingReport(
                 sDays, dDays, threshold,
                 rows.size(),
-                deadCount, deadVal.setScale(2, RoundingMode.HALF_UP),
-                slowCount, slowVal.setScale(2, RoundingMode.HALF_UP),
-                healthyCount, healthyVal.setScale(2, RoundingMode.HALF_UP),
+                deadCount, includeCost ? deadVal.setScale(2, RoundingMode.HALF_UP) : null,
+                slowCount, includeCost ? slowVal.setScale(2, RoundingMode.HALF_UP) : null,
+                healthyCount, includeCost ? healthyVal.setScale(2, RoundingMode.HALF_UP) : null,
                 allItems
         );
     }
@@ -175,52 +190,65 @@ class StockReportService {
 
     @Transactional(readOnly = true)
     ResponseEntity<byte[]> exportPdf(Long warehouseId, String classification, int slowDays, int deadDays,
-                                     BigDecimal slowMaxOutbound, String search) {
+                                     BigDecimal slowMaxOutbound, String search, WarehouseScope scope) {
         return exports.pdfResponse("slow-dead-stock-report.pdf",
-                buildDoc(agingReport(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search)), true);
+                buildDoc(agingReport(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search, scope),
+                        scope.canViewCost()), true);
     }
 
     @Transactional(readOnly = true)
     ResponseEntity<byte[]> exportExcel(Long warehouseId, String classification, int slowDays, int deadDays,
-                                       BigDecimal slowMaxOutbound, String search) {
+                                       BigDecimal slowMaxOutbound, String search, WarehouseScope scope) {
         return exports.excelResponse("slow-dead-stock-report.xlsx", "Stock Aging",
-                buildDoc(agingReport(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search)));
+                buildDoc(agingReport(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search, scope),
+                        scope.canViewCost()));
     }
 
-    private ReportDocument buildDoc(StockAgingReport report) {
+    private ReportDocument buildDoc(StockAgingReport report, boolean includeCost) {
         var rows = new ArrayList<List<Object>>();
         for (StockAgingItem item : report.items()) {
-            rows.add(List.of(
-                    item.warehouseCode() + " / " + item.binCode(),
-                    item.sku(),
-                    item.material(),
-                    item.category(),
-                    item.physical(),
-                    item.stockValue(),
-                    item.lastOutboundDate() == null ? "Never" : item.lastOutboundDate().toString(),
-                    item.daysSinceLastMovement(),
-                    item.outboundInWindow(),
-                    item.classification(),
-                    item.recommendation()
-            ));
+            var row = new ArrayList<Object>();
+            row.add(item.warehouseCode() + " / " + item.binCode());
+            row.add(item.sku());
+            row.add(item.material());
+            row.add(item.category());
+            row.add(item.physical());
+            if (includeCost) {
+                row.add(item.stockValue());
+            }
+            row.add(item.lastOutboundDate() == null ? "Never" : item.lastOutboundDate().toString());
+            row.add(item.daysSinceLastMovement());
+            row.add(item.outboundInWindow());
+            row.add(item.classification());
+            row.add(item.recommendation());
+            rows.add(row);
         }
+        var headers = includeCost
+                ? List.of("Location", "SKU", "Material", "Category", "Physical", "Value (INR)", "Last Outbound", "Idle Days", "Window Out", "Status", "Recommendation")
+                : List.of("Location", "SKU", "Material", "Category", "Physical", "Last Outbound", "Idle Days", "Window Out", "Status", "Recommendation");
+        var meta = List.of(
+                new MetaField("Positions Analyzed", String.valueOf(report.totalPositions())),
+                new MetaField("Dead Stock Items", includeCost
+                        ? report.deadCount() + " (INR " + report.deadStockValue() + ")"
+                        : report.deadCount() + " items (cost restricted)"),
+                new MetaField("Slow Stock Items", includeCost
+                        ? report.slowCount() + " (INR " + report.slowStockValue() + ")"
+                        : report.slowCount() + " items (cost restricted)"),
+                new MetaField("Healthy Items", includeCost
+                        ? report.healthyCount() + " (INR " + report.healthyStockValue() + ")"
+                        : report.healthyCount() + " items (cost restricted)")
+        );
+        var summary = includeCost
+                ? List.of(
+                        new SummaryLine("Dead Capital Tied Up (INR)", report.deadStockValue().toPlainString()),
+                        new SummaryLine("Slow Capital Tied Up (INR)", report.slowStockValue().toPlainString()))
+                : List.of(new SummaryLine("Inventory Valuation", "Restricted (requires inventory.cost.read)"));
         return new ReportDocument(
                 "Slow & Dead Stock Aging Report",
                 "Slow threshold: " + report.slowDays() + "d (<= " + report.slowMaxOutbound() + " outbound) · Dead threshold: " + report.deadDays() + "d",
-                List.of(
-                        new MetaField("Positions Analyzed", String.valueOf(report.totalPositions())),
-                        new MetaField("Dead Stock Items", report.deadCount() + " (INR " + report.deadStockValue() + ")"),
-                        new MetaField("Slow Stock Items", report.slowCount() + " (INR " + report.slowStockValue() + ")"),
-                        new MetaField("Healthy Items", report.healthyCount() + " (INR " + report.healthyStockValue() + ")")
-                ),
-                new TableSpec(
-                        List.of("Location", "SKU", "Material", "Category", "Physical", "Value (INR)", "Last Outbound", "Idle Days", "Window Out", "Status", "Recommendation"),
-                        rows
-                ),
-                List.of(
-                        new SummaryLine("Dead Capital Tied Up (INR)", report.deadStockValue().toPlainString()),
-                        new SummaryLine("Slow Capital Tied Up (INR)", report.slowStockValue().toPlainString())
-                ),
+                meta,
+                new TableSpec(headers, rows),
+                summary,
                 null
         );
     }

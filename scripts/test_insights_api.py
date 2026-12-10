@@ -12,7 +12,7 @@ from test_warehouse_api import CONFIG
 
 class InsightsApi(unittest.TestCase):
     def setUp(self):
-        self.manager = access("project.manage","project.all","bom.manage","warehouse.read","warehouse.all","transfer.create")
+        self.manager = access("project.manage","project.create","project.all","bom.manage","warehouse.read","warehouse.all","transfer.create")
         warehouses = call("GET","/api/warehouses?size=100",self.manager)[1]
         self.sites = {site["code"]:site["id"] for site in warehouses["items"]}
 
@@ -96,11 +96,12 @@ class InsightsApi(unittest.TestCase):
         self.assertEqual(result["risks"]["total"],1)
         row = result["risks"]["items"][0]
         self.assertEqual((row["criticalShortages"],row["delayRiskLines"],row["pendingTransfers"]),(1,1,1))
-        self.assertFalse(result["procurementConnected"])
+        self.assertTrue(result["procurementConnected"])
         project_only = access("project.read",ids=[project["id"]])
         scoped = call("GET","/api/insights",project_only)[1]
         self.assertFalse(scoped["canForecast"])
         self.assertIsNone(scoped["risks"]["items"][0]["pendingTransfers"])
+        self.assertIsNone(scoped["risks"]["items"][0]["pendingPurchaseOrders"])
         self.assertEqual(call("GET","/api/forecasts",project_only)[0],403)
         limited = token(CONFIG["WAREHOUSE_DEV_SIGNING_KEY"],subject="forecast-reader",audience="soledify-warehouse",
             permissions=["project.read","warehouse.read"],project_ids=[project["id"]],warehouse_ids=[self.sites["DEMO-PNQ"]])

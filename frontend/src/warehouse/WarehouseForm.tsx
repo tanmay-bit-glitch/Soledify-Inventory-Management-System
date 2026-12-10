@@ -1,5 +1,6 @@
 import { useContext, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useAuth } from '../auth/api';
 import { AccessContext, ApiError, type Warehouse, request, useResource, warehouseApi } from './api';
 import { BackLink, Feedback, Loading, PageHeading } from './ui';
 
@@ -33,6 +34,7 @@ export default function WarehouseForm({ warehouse }: { warehouse?: Warehouse }) 
   const [unit, setUnit] = useState(warehouse?.capacityUnit ?? '');
   const [error, setError] = useState<Error>();
   const [saving, setSaving] = useState(false);
+  const auth = useAuth();
   const token = useContext(AccessContext);
   const navigate = useNavigate();
   const back = warehouse ? '/warehouses/' + warehouse.id : '/warehouses';
@@ -52,6 +54,9 @@ export default function WarehouseForm({ warehouse }: { warehouse?: Warehouse }) 
         body: JSON.stringify({ ...input, version: warehouse?.version, capacityUnit: unit || null,
           capacity: decimal('capacity'), usedCapacity: decimal('usedCapacity') }),
       });
+      if (!warehouse && auth.profile?.source === 'local' && auth.refreshSession) {
+        await auth.refreshSession();
+      }
       navigate('/warehouses/' + saved.id, { state: { notice: warehouse ? 'Warehouse details saved.' : 'Warehouse created.' } });
     } catch (failure) {
       setError(failure as Error);

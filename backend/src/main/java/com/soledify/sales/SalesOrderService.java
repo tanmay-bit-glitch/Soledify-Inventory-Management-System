@@ -2,11 +2,16 @@ package com.soledify.sales;
 
 import static com.soledify.sales.SalesModels.*;
 
+import com.soledify.audit.AuditEventPublisher;
+import com.soledify.audit.SecurityAuditEvent;
 import com.soledify.export.DocumentExportService;
 import com.soledify.export.DocumentExportService.MetaField;
 import com.soledify.export.DocumentExportService.ReportDocument;
 import com.soledify.export.DocumentExportService.SummaryLine;
 import com.soledify.export.DocumentExportService.TableSpec;
+import com.soledify.inventory.InventoryModels;
+import com.soledify.inventory.InventoryStockService;
+import com.soledify.warehouse.WarehouseScope;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Date;
@@ -16,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
@@ -32,10 +38,18 @@ class SalesOrderService {
 
     private final JdbcClient db;
     private final DocumentExportService exports;
+    private final InventoryStockService stockService;
+    private final AuditEventPublisher audit;
 
-    SalesOrderService(JdbcClient db, DocumentExportService exports) {
+    SalesOrderService(
+            JdbcClient db,
+            DocumentExportService exports,
+            InventoryStockService stockService,
+            AuditEventPublisher audit) {
         this.db = db;
         this.exports = exports;
+        this.stockService = stockService;
+        this.audit = audit;
     }
 
     record EmployeeOption(String subject, String fullName, String department, String roleTitle) {}
@@ -138,24 +152,36 @@ class SalesOrderService {
 
     @Transactional(readOnly = true)
     List<EmployeeOption> employees() {
-        return db.sql("SELECT subject, full_name, department, role_title FROM employees WHERE active = TRUE ORDER BY full_name")
-                .query(EmployeeOption.class).list();
+        return db.sql("""
+                SELECT e.subject,
+                       COALESCE(u.display_name, e.full_name) AS full_name,
+                       e.department,
+                       e.role_title
+                FROM employees e
+                LEFT JOIN users u ON u.id = e.user_id
+                WHERE COALESCE(u.active, e.active) = TRUE
+                ORDER BY full_name
+                """).query(EmployeeOption.class).list();
     }
 
     @Transactional(readOnly = true)
-    List<SalesOrder> list(String search, String status, Long customerId, Long warehouseId) {
-        var params = new HashMap<String, Object>();
+    List<SalesOrder> list(String search, String status, Long customerId, Long warehouseId, WarehouseScope scope) {
+        if (warehouseId != null) {
+            scope.requireAccess(warehouseId);
+        }
+        var params = new HashMap<String, Object>(scope.parameters());
         params.put("search", search == null ? "" : search.strip());
         params.put("status", (status == null || status.isBlank()) ? null : status.strip().toUpperCase());
         params.put("customerId", customerId);
         params.put("warehouseId", warehouseId);
         return db.sql(SELECT_HEADER + """
-                WHERE (:status IS NULL OR so.status = :status)
+                WHERE %s
+                  AND (:status IS NULL OR so.status = :status)
                   AND (:customerId IS NULL OR so.customer_id = :customerId)
                   AND (:warehouseId IS NULL OR so.warehouse_id = :warehouseId)
                   AND LOCATE(:search, CONCAT_WS(' ', so.order_number, c.code, c.company_name, w.name, so.salesperson_name, COALESCE(so.notes, ''))) > 0
                 ORDER BY so.created_at DESC, so.id DESC
-                """)
+                """.formatted(scope.condition("so.warehouse_id")))
                 .params(params)
                 .query(HEADER_MAPPER)
                 .list()
@@ -165,13 +191,16 @@ class SalesOrderService {
     }
 
     @Transactional(readOnly = true)
-    SalesOrder get(long id) {
-        return assemble(findHeader(id));
+    SalesOrder get(long id, WarehouseScope scope) {
+        OrderHeader header = findHeader(id);
+        scope.requireAccess(header.warehouseId());
+        return assemble(header);
     }
 
     @Transactional
-    SalesOrder create(SalesOrderInput input, String actor) {
-        return createInternal(input, null, actor);
+    SalesOrder create(SalesOrderInput input, WarehouseScope scope) {
+        scope.requireAccess(input.warehouseId());
+        return createInternal(input, null, scope.actor());
     }
 
     @Transactional
@@ -219,18 +248,26 @@ class SalesOrderService {
                 .update(key, "id");
 
         long id = key.getKey().longValue();
+        String orderNumber = String.format("SO-%05d", id);
         db.sql("UPDATE sales_orders SET order_number = :num WHERE id = :id")
-                .param("num", String.format("SO-%05d", id))
+                .param("num", orderNumber)
                 .param("id", id)
                 .update();
 
         insertItems(id, input.items());
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "SALES_ORDER_CREATED", "SALES_ORDER", Long.toString(id), "SUCCESS",
+                "Created sales order " + orderNumber + ".",
+                Map.of("warehouseId", input.warehouseId(), "customerId", input.customerId(), "orderNumber", orderNumber)));
         return assemble(findHeader(id));
     }
 
     @Transactional
-    SalesOrder update(long id, SalesOrderInput input, String actor) {
+    SalesOrder update(long id, SalesOrderInput input, WarehouseScope scope) {
+        String actor = scope.actor();
         OrderHeader current = lockHeader(id);
+        scope.requireAccess(current.warehouseId());
+        scope.requireAccess(input.warehouseId());
         if (current.status() != SalesOrderStatus.DRAFT) {
             throw conflict("Only DRAFT sales orders can be edited.");
         }
@@ -269,20 +306,44 @@ class SalesOrderService {
 
         db.sql("DELETE FROM sales_order_items WHERE sales_order_id = :id").param("id", id).update();
         insertItems(id, input.items());
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "SALES_ORDER_UPDATED", "SALES_ORDER", Long.toString(id), "SUCCESS",
+                "Updated draft sales order " + current.orderNumber() + ".",
+                Map.of("warehouseId", input.warehouseId(), "orderNumber", current.orderNumber())));
         return assemble(findHeader(id));
     }
 
     private record PosStock(long id, BigDecimal available) {}
 
     @Transactional
-    SalesOrder confirm(long id, String actor) {
+    SalesOrder confirm(long id, WarehouseScope scope) {
+        String actor = scope.actor();
         OrderHeader order = lockHeader(id);
+        scope.requireAccess(order.warehouseId());
         if (order.status() != SalesOrderStatus.DRAFT) {
             throw conflict("Only DRAFT sales orders can be confirmed.");
         }
         requireActiveWarehouseForUpdate(order.warehouseId());
 
         List<SalesOrderLine> lines = fetchLinesForUpdate(id);
+        List<Long> variantIds = lines.stream().map(SalesOrderLine::variantId).distinct().sorted().toList();
+        if (!variantIds.isEmpty()) {
+            // Acquire all candidate inventory position locks in strictly ascending id order after the warehouse lock.
+            db.sql("""
+                    SELECT id
+                    FROM warehouse_inventory_positions
+                    WHERE warehouse_id = :whId
+                      AND variant_id IN (:variantIds)
+                      AND (physical - unavailable - reserved) > 0
+                    ORDER BY id ASC
+                    FOR UPDATE
+                    """)
+                    .param("whId", order.warehouseId())
+                    .param("variantIds", variantIds)
+                    .query(Long.class)
+                    .list();
+        }
+
         for (SalesOrderLine line : lines) {
             if ("each".equalsIgnoreCase(line.inventoryUnit()) && line.quantity().stripTrailingZeros().scale() > 0) {
                 throw badRequest("SKU " + line.sku() + " is measured in each and requires whole units.");
@@ -292,7 +353,7 @@ class SalesOrderService {
                     FROM warehouse_inventory_positions
                     WHERE warehouse_id = :whId AND variant_id = :variantId
                       AND (physical - unavailable - reserved) > 0
-                    ORDER BY (physical - unavailable - reserved) DESC, id ASC
+                    ORDER BY id ASC
                     FOR UPDATE
                     """)
                     .param("whId", order.warehouseId())
@@ -313,18 +374,8 @@ class SalesOrderService {
             for (PosStock pos : positions) {
                 if (remaining.signum() <= 0) break;
                 BigDecimal take = remaining.min(pos.available());
-                int updated = db.sql("""
-                        UPDATE warehouse_inventory_positions
-                        SET reserved = reserved + :qty,
-                            outgoing = outgoing + :qty
-                        WHERE id = :posId AND (physical - unavailable - reserved) >= :qty
-                        """)
-                        .param("qty", take)
-                        .param("posId", pos.id())
-                        .update();
-                if (updated != 1) {
-                    throw conflict("Stock changed concurrently for SKU " + line.sku() + ". Please retry.");
-                }
+                // M2 commercial sales orders reserve stock via M1 InventoryStockService without inflating outgoing.
+                stockService.reserveStock(new InventoryModels.ReserveCommand(pos.id(), take, actor));
                 db.sql("""
                         INSERT INTO sales_order_allocations (sales_order_item_id, position_id, quantity, shipped_quantity)
                         VALUES (:itemId, :posId, :qty, 0)
@@ -343,17 +394,25 @@ class SalesOrderService {
                 WHERE id = :id
                 """).param("actor", actor).param("id", id).update();
 
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "SALES_ORDER_CONFIRMED", "SALES_ORDER", Long.toString(id), "SUCCESS",
+                "Confirmed sales order " + order.orderNumber() + " and reserved stock.",
+                Map.of("warehouseId", order.warehouseId(), "orderNumber", order.orderNumber())));
+
         return assemble(findHeader(id));
     }
 
     private record AllocRow(long id, long positionId, BigDecimal quantity, BigDecimal shippedQuantity) {}
 
     @Transactional
-    SalesOrder ship(long id, ShipInput input, String actor) {
+    SalesOrder ship(long id, ShipInput input, WarehouseScope scope) {
+        String actor = scope.actor();
         OrderHeader order = lockHeader(id);
+        scope.requireAccess(order.warehouseId());
         if (order.status() != SalesOrderStatus.CONFIRMED && order.status() != SalesOrderStatus.PARTIALLY_SHIPPED) {
             throw conflict("Only CONFIRMED or PARTIALLY_SHIPPED sales orders can be shipped.");
         }
+        requireActiveWarehouseForUpdate(order.warehouseId());
 
         var linesById = fetchLinesForUpdate(id).stream()
                 .collect(Collectors.toMap(SalesOrderLine::id, l -> l));
@@ -375,6 +434,28 @@ class SalesOrderService {
             }
         }
 
+        // Pre-lock open allocations and their inventory positions in ascending position_id order to prevent deadlocks.
+        var preLockedPosIds = db.sql("""
+                SELECT DISTINCT a.position_id
+                FROM sales_order_allocations a
+                JOIN sales_order_items soi ON soi.id = a.sales_order_item_id
+                WHERE soi.sales_order_id = :orderId AND a.quantity > a.shipped_quantity
+                ORDER BY a.position_id ASC
+                """).param("orderId", id).query(Long.class).list();
+        if (!preLockedPosIds.isEmpty()) {
+            db.sql("""
+                    SELECT id
+                    FROM warehouse_inventory_positions
+                    WHERE warehouse_id = :whId AND id IN (:posIds)
+                    ORDER BY id ASC
+                    FOR UPDATE
+                    """)
+                    .param("whId", order.warehouseId())
+                    .param("posIds", preLockedPosIds)
+                    .query(Long.class)
+                    .list();
+        }
+
         String ref = (input.reference() == null || input.reference().isBlank())
                 ? order.orderNumber()
                 : order.orderNumber() + " · " + input.reference().strip();
@@ -388,7 +469,7 @@ class SalesOrderService {
                     SELECT id, position_id, quantity, shipped_quantity
                     FROM sales_order_allocations
                     WHERE sales_order_item_id = :itemId AND quantity > shipped_quantity
-                    ORDER BY id ASC
+                    ORDER BY position_id ASC, id ASC
                     FOR UPDATE
                     """).param("itemId", reqLine.salesOrderItemId()).query(AllocRow.class).list();
 
@@ -398,37 +479,19 @@ class SalesOrderService {
                 BigDecimal allocRemaining = alloc.quantity().subtract(alloc.shippedQuantity());
                 BigDecimal take = remainingToShip.min(allocRemaining);
 
-                int updated = db.sql("""
-                        UPDATE warehouse_inventory_positions
-                        SET physical = physical - :qty,
-                            reserved = reserved - :qty,
-                            outgoing = outgoing - :qty
-                        WHERE id = :posId AND physical >= :qty AND reserved >= :qty AND outgoing >= :qty
-                        """)
-                        .param("qty", take)
-                        .param("posId", alloc.positionId())
-                        .update();
-                if (updated != 1) {
-                    throw conflict("Reserved inventory could not be deducted for shipment.");
-                }
+                stockService.consumeReservedStock(new InventoryModels.ConsumeReservedCommand(
+                        alloc.positionId(),
+                        take,
+                        InventoryModels.MovementType.SALE,
+                        ref,
+                        actor
+                ));
 
                 db.sql("""
                         UPDATE sales_order_allocations
                         SET shipped_quantity = shipped_quantity + :qty
                         WHERE id = :allocId
                         """).param("qty", take).param("allocId", alloc.id()).update();
-
-                db.sql("""
-                        INSERT INTO warehouse_stock_movements
-                            (position_id, movement_type, quantity_delta, reference, actor)
-                        VALUES
-                            (:posId, 'SALE', :delta, :ref, :actor)
-                        """)
-                        .param("posId", alloc.positionId())
-                        .param("delta", take.negate())
-                        .param("ref", ref)
-                        .param("actor", actor)
-                        .update();
 
                 remainingToShip = remainingToShip.subtract(take);
             }
@@ -465,52 +528,78 @@ class SalesOrderService {
                 .param("detail", "Shipped items for " + order.orderNumber() + " (" + nextStatus.name() + ").")
                 .update();
 
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "SALES_ORDER_SHIPPED", "SALES_ORDER", Long.toString(id), "SUCCESS",
+                "Shipped " + order.orderNumber() + " -> " + nextStatus.name() + ".",
+                Map.of("warehouseId", order.warehouseId(), "orderNumber", order.orderNumber(),
+                        "status", nextStatus.name(), "reference", ref)));
+
         return assemble(findHeader(id));
     }
 
     @Transactional
-    SalesOrder deliver(long id, String actor) {
+    SalesOrder deliver(long id, WarehouseScope scope) {
+        String actor = scope.actor();
         OrderHeader order = lockHeader(id);
+        scope.requireAccess(order.warehouseId());
         if (order.status() != SalesOrderStatus.SHIPPED) {
             throw conflict("Only a fully SHIPPED sales order can be marked DELIVERED.");
         }
         db.sql("UPDATE sales_orders SET status = 'DELIVERED', updated_by = :actor WHERE id = :id")
                 .param("actor", actor).param("id", id).update();
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "SALES_ORDER_DELIVERED", "SALES_ORDER", Long.toString(id), "SUCCESS",
+                "Marked sales order " + order.orderNumber() + " as DELIVERED.",
+                Map.of("warehouseId", order.warehouseId(), "orderNumber", order.orderNumber())));
         return assemble(findHeader(id));
     }
 
     @Transactional
-    SalesOrder cancel(long id, String actor) {
+    SalesOrder cancel(long id, WarehouseScope scope) {
+        String actor = scope.actor();
         OrderHeader order = lockHeader(id);
-        if (order.status() != SalesOrderStatus.DRAFT && order.status() != SalesOrderStatus.CONFIRMED) {
-            throw conflict("Only DRAFT or CONFIRMED sales orders can be cancelled.");
+        scope.requireAccess(order.warehouseId());
+        if (order.status() != SalesOrderStatus.DRAFT
+                && order.status() != SalesOrderStatus.CONFIRMED
+                && order.status() != SalesOrderStatus.PARTIALLY_SHIPPED) {
+            throw conflict("Only DRAFT, CONFIRMED, or PARTIALLY_SHIPPED sales orders can be cancelled.");
         }
 
-        if (order.status() == SalesOrderStatus.CONFIRMED) {
+        if (order.status() == SalesOrderStatus.CONFIRMED || order.status() == SalesOrderStatus.PARTIALLY_SHIPPED) {
+            // Lock warehouse first (without requiring active) to keep warehouse->position lock order consistent.
+            db.sql("SELECT id FROM warehouses WHERE id = :id FOR UPDATE")
+                    .param("id", order.warehouseId()).query(Long.class).optional();
             var allocs = db.sql("""
                     SELECT a.id, a.position_id, a.quantity, a.shipped_quantity
                     FROM sales_order_allocations a
                     JOIN sales_order_items soi ON soi.id = a.sales_order_item_id
                     WHERE soi.sales_order_id = :orderId
+                    ORDER BY a.position_id ASC, a.id ASC
                     FOR UPDATE
                     """).param("orderId", id).query(AllocRow.class).list();
 
             for (AllocRow alloc : allocs) {
                 BigDecimal release = alloc.quantity().subtract(alloc.shippedQuantity());
                 if (release.signum() > 0) {
-                    db.sql("""
-                            UPDATE warehouse_inventory_positions
-                            SET reserved = GREATEST(0, reserved - :qty),
-                                outgoing = GREATEST(0, outgoing - :qty)
-                            WHERE id = :posId
-                            """).param("qty", release).param("posId", alloc.positionId()).update();
+                    stockService.reserveStock(new InventoryModels.ReserveCommand(
+                            alloc.positionId(),
+                            release.negate(),
+                            actor
+                    ));
                 }
             }
 
+            // Preserve already-shipped allocation rows while releasing all remaining unshipped allocations.
+            db.sql("""
+                    UPDATE sales_order_allocations a
+                    JOIN sales_order_items soi ON soi.id = a.sales_order_item_id
+                    SET a.quantity = a.shipped_quantity
+                    WHERE soi.sales_order_id = :orderId AND a.shipped_quantity > 0
+                    """).param("orderId", id).update();
             db.sql("""
                     DELETE a FROM sales_order_allocations a
                     JOIN sales_order_items soi ON soi.id = a.sales_order_item_id
-                    WHERE soi.sales_order_id = :orderId
+                    WHERE soi.sales_order_id = :orderId AND a.shipped_quantity = 0
                     """).param("orderId", id).update();
         }
 
@@ -520,29 +609,38 @@ class SalesOrderService {
                 WHERE id = :id
                 """).param("actor", actor).param("id", id).update();
 
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "SALES_ORDER_CANCELLED", "SALES_ORDER", Long.toString(id), "SUCCESS",
+                "Cancelled sales order " + order.orderNumber() + ".",
+                Map.of("warehouseId", order.warehouseId(), "orderNumber", order.orderNumber())));
+
         return assemble(findHeader(id));
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportPdf(long id) {
-        SalesOrder o = get(id);
+    ResponseEntity<byte[]> exportPdf(long id, WarehouseScope scope) {
+        SalesOrder o = get(id, scope);
         return exports.pdfResponse(o.orderNumber() + ".pdf", buildDoc(o), false);
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportExcel(long id) {
-        SalesOrder o = get(id);
+    ResponseEntity<byte[]> exportExcel(long id, WarehouseScope scope) {
+        SalesOrder o = get(id, scope);
         return exports.excelResponse(o.orderNumber() + ".xlsx", o.orderNumber(), buildDoc(o));
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportRegisterPdf(String search, String status, Long customerId, Long warehouseId) {
-        return exports.pdfResponse("sales-orders-register.pdf", buildRegisterDoc(list(search, status, customerId, warehouseId)), true);
+    ResponseEntity<byte[]> exportRegisterPdf(
+            String search, String status, Long customerId, Long warehouseId, WarehouseScope scope) {
+        return exports.pdfResponse("sales-orders-register.pdf",
+                buildRegisterDoc(list(search, status, customerId, warehouseId, scope)), true);
     }
 
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> exportRegisterExcel(String search, String status, Long customerId, Long warehouseId) {
-        return exports.excelResponse("sales-orders-register.xlsx", "Sales Orders", buildRegisterDoc(list(search, status, customerId, warehouseId)));
+    ResponseEntity<byte[]> exportRegisterExcel(
+            String search, String status, Long customerId, Long warehouseId, WarehouseScope scope) {
+        return exports.excelResponse("sales-orders-register.xlsx", "Sales Orders",
+                buildRegisterDoc(list(search, status, customerId, warehouseId, scope)));
     }
 
     private ReportDocument buildDoc(SalesOrder o) {
@@ -719,7 +817,12 @@ class SalesOrderService {
         if (explicitName != null && !explicitName.isBlank()) {
             return explicitName.strip();
         }
-        return db.sql("SELECT full_name FROM employees WHERE subject = :sub")
+        return db.sql("""
+                SELECT COALESCE(u.display_name, e.full_name)
+                FROM employees e
+                LEFT JOIN users u ON u.id = e.user_id
+                WHERE e.subject = :sub
+                """)
                 .param("sub", subject)
                 .query(String.class)
                 .optional()
@@ -732,10 +835,19 @@ class SalesOrderService {
             if (!seen.add(item.variantId())) {
                 throw badRequest("Each product variant can only appear once in a sales order.");
             }
-            Integer count = db.sql("SELECT COUNT(*) FROM product_variants WHERE id = :id")
-                    .param("id", item.variantId()).query(Integer.class).single();
-            if (count == 0) {
-                throw badRequest("Product variant " + item.variantId() + " does not exist.");
+            Boolean active = db.sql("""
+                    SELECT (pv.active AND p.active AND c.active)
+                    FROM product_variants pv
+                    JOIN products p ON p.id = pv.product_id
+                    JOIN categories c ON c.id = p.category_id
+                    WHERE pv.id = :id
+                    """)
+                    .param("id", item.variantId())
+                    .query(Boolean.class)
+                    .optional()
+                    .orElseThrow(() -> badRequest("Product variant " + item.variantId() + " does not exist."));
+            if (!Boolean.TRUE.equals(active)) {
+                throw conflict("Product variant " + item.variantId() + " is deactivated and cannot be ordered.");
             }
         }
     }

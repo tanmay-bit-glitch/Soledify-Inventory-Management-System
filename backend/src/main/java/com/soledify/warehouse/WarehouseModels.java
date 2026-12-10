@@ -1,5 +1,6 @@
 package com.soledify.warehouse;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Email;
@@ -84,15 +85,17 @@ final class WarehouseModels {
 
     record StockPosition(long id, String sku, String material, String category, long locationId, String location,
             String unit, BigDecimal physical, BigDecimal unavailable, BigDecimal reserved, BigDecimal available,
-            BigDecimal incoming, BigDecimal outgoing, BigDecimal reorderLevel, BigDecimal inventoryValue) {}
+            BigDecimal incoming, BigDecimal outgoing, BigDecimal reorderLevel,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal inventoryValue) {}
 
     record Movement(long id, String sku, String material, String location, String type, BigDecimal quantity,
             String unit, String reference, String actor, Instant occurredAt) {}
 
     record Activity(long id, String action, String actor, String detail, Instant occurredAt) {}
 
-    record StockSummary(BigDecimal inventoryValue, long materialSkus, long reservedSkus, long availableSkus,
-            long incomingSkus, long outgoingSkus, long criticalShortages, Long pendingTransfers) {}
+    record StockSummary(@JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal inventoryValue, long materialSkus,
+            long reservedSkus, long availableSkus, long incomingSkus, long outgoingSkus,
+            long criticalShortages, Long pendingTransfers) {}
 
     record Overview(long totalWarehouses, long activeWarehouses, BigDecimal averageUtilization,
             long measuredWarehouses, String currency, StockSummary stock, boolean canManage, boolean canCreate,

@@ -4,9 +4,9 @@ import { type Page, quantity, queryPath, useResource } from '../warehouse/api';
 import { Empty, Feedback, Loading, PageHeading, Pagination, SearchField, Table } from '../warehouse/ui';
 
 type Risk = { id: number; code: string; name: string; deadline: string; earliestShortage: string; shortages: number;
-  criticalShortages: number; delayRiskLines: number; pendingTransfers: number | null };
+  criticalShortages: number; delayRiskLines: number; pendingTransfers: number | null; pendingPurchaseOrders: number | null };
 type Signals = { canForecast: boolean; canReadProjects: boolean; warehouses: {id: number;code: string;name: string}[];
-  warningDays: number; procurementConnected: boolean; risks: Page<Risk> };
+  warningDays: number; risks: Page<Risk> };
 const confidence = { INSUFFICIENT_HISTORY: 'Insufficient history', LIMITED: 'Limited', MODERATE: 'Moderate' } as const;
 type Material = { warehouseId: number; warehouse: string; warehouseCode: string; variantId: number; sku: string; material: string;
   unit: string; available: number; incoming: number; reorderPoint: number; observedDemand: number; activeWeeks: number;
@@ -43,17 +43,17 @@ function RiskPanel({ initial }: { initial: Signals }) {
       <label className="checkbox"><input type="checkbox" checked={atRiskOnly}
         onChange={(event) => { setAtRiskOnly(event.target.checked); setPage(0); }} />Delay risk only</label>
     </div>
-    <p className="empty">Warning window {initial.warningDays} days.
-      {!initial.procurementConnected && ' Supplier delivery dates are unavailable until the shared procurement API is connected.'}</p>
+    <p className="empty">Warning window {initial.warningDays} days.</p>
     {result.loading && <Loading />}
     {result.error && <Feedback error={result.error} retry={result.reload} />}
     {risks && <>
       {risks.items.length ? <Table label="Project material risk"
-        headers={['Project', 'First shortage due', 'Project deadline', 'Shortages', 'Critical', 'Delay risk', 'Visible pending transfers', 'Actions']}>
+        headers={['Project', 'First shortage due', 'Project deadline', 'Shortages', 'Critical', 'Delay risk', 'Visible pending transfers', 'Expected purchase orders', 'Actions']}>
         {risks.items.map((risk) => <tr key={risk.id}><td><strong>{risk.name}</strong><small>{risk.code}</small></td>
           <td>{risk.earliestShortage}</td><td>{risk.deadline}</td><td>{risk.shortages}</td><td>{risk.criticalShortages}</td>
           <td>{risk.delayRiskLines ? risk.delayRiskLines + ' lines at risk' : 'Monitor'}</td>
-          <td>{risk.pendingTransfers === null ? 'Unavailable' : risk.pendingTransfers}</td>
+          <td>{risk.pendingTransfers ?? 'Unavailable'}</td>
+          <td>{risk.pendingPurchaseOrders ?? 'Unavailable'}</td>
           <td><Link className="cell-link" to={'/projects/' + risk.id + '/readiness'}>Inspect materials</Link></td></tr>)}
       </Table> : <Empty>{atRiskOnly ? 'No visible projects have a delay warning.' : 'No visible open projects have material shortages.'}</Empty>}
       <Pagination data={risks} onPage={setPage} />

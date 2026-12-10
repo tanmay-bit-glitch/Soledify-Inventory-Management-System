@@ -27,19 +27,27 @@ class LocalWarehouseInventory implements WarehouseInventory {
                 AND (:locationId IS NULL OR s.location_id = :locationId)
                 AND (:shortageOnly = FALSE OR s.physical - s.unavailable - s.reserved <= s.reorder_level)
             """;
-    private static final String POSITION_FIELDS = """
+    private static final String POSITION_FIELDS_WITH_COST = """
             SELECT s.id, variant.sku, product.name AS material, category.name AS category, s.location_id,
                 location.code AS location, variant.inventory_unit AS unit, s.physical, s.unavailable,
                 s.reserved, s.physical - s.unavailable - s.reserved AS available, s.incoming,
                 s.outgoing, s.reorder_level, s.physical * s.unit_cost AS inventory_value
             """;
+    private static final String POSITION_FIELDS_REDACTED = """
+            SELECT s.id, variant.sku, product.name AS material, category.name AS category, s.location_id,
+                location.code AS location, variant.inventory_unit AS unit, s.physical, s.unavailable,
+                s.reserved, s.physical - s.unavailable - s.reserved AS available, s.incoming,
+                s.outgoing, s.reorder_level, NULL AS inventory_value
+            """;
     private static final String POSITION_ORDER = " ORDER BY product.name, variant.sku, location.code, s.id";
-    private static final RowMapper<StockPosition> POSITION = (row, index) -> new StockPosition(
-            row.getLong("id"), row.getString("sku"), row.getString("material"), row.getString("category"),
-            row.getLong("location_id"), row.getString("location"), row.getString("unit"), row.getBigDecimal("physical"),
-            row.getBigDecimal("unavailable"), row.getBigDecimal("reserved"), row.getBigDecimal("available"),
-            row.getBigDecimal("incoming"), row.getBigDecimal("outgoing"), row.getBigDecimal("reorder_level"),
-            row.getBigDecimal("inventory_value"));
+    private static RowMapper<StockPosition> positionMapper(boolean includeCost) {
+        return (row, index) -> new StockPosition(
+                row.getLong("id"), row.getString("sku"), row.getString("material"), row.getString("category"),
+                row.getLong("location_id"), row.getString("location"), row.getString("unit"), row.getBigDecimal("physical"),
+                row.getBigDecimal("unavailable"), row.getBigDecimal("reserved"), row.getBigDecimal("available"),
+                row.getBigDecimal("incoming"), row.getBigDecimal("outgoing"), row.getBigDecimal("reorder_level"),
+                includeCost ? row.getBigDecimal("inventory_value") : null);
+    }
     private final JdbcClient db;
 
     LocalWarehouseInventory(JdbcClient db) {
@@ -48,30 +56,32 @@ class LocalWarehouseInventory implements WarehouseInventory {
 
     @Override
     public StockSummary summary(WarehouseScope scope) {
+        boolean includeCost = scope.canViewCost();
         long pending = db.sql("SELECT COUNT(*) FROM stock_transfers WHERE "
                 + "status IN ('PENDING_APPROVAL','APPROVED','DISPATCHED','IN_TRANSIT','RECEIVED') AND "
                 + scope.condition("source_id") + " AND " + scope.condition("destination_id"))
                 .params(scope.parameters()).query(Long.class).single();
-        return db.sql("""
-                WITH warehouse_sku AS (
-                    SELECT variant_id, SUM(physical * unit_cost) AS inventory_value,
-                        SUM(physical - unavailable - reserved) AS available, SUM(reserved) AS reserved,
-                        SUM(incoming) AS incoming, SUM(outgoing) AS outgoing, SUM(reorder_level) AS reorder_level
-                    FROM warehouse_inventory_positions
-                    WHERE
-                """ + scope.condition("warehouse_id") + """
-                    GROUP BY warehouse_id, variant_id
-                )
-                SELECT COALESCE(SUM(inventory_value), 0) AS total_value,
-                    COUNT(DISTINCT variant_id) AS material_skus,
-                    COUNT(DISTINCT CASE WHEN reserved > 0 THEN variant_id END) AS reserved_skus,
-                    COUNT(DISTINCT CASE WHEN available > 0 THEN variant_id END) AS available_skus,
-                    COUNT(DISTINCT CASE WHEN incoming > 0 THEN variant_id END) AS incoming_skus,
-                    COUNT(DISTINCT CASE WHEN outgoing > 0 THEN variant_id END) AS outgoing_skus,
-                    COUNT(CASE WHEN available <= reorder_level THEN 1 END) AS critical_shortages
-                FROM warehouse_sku
-                """).params(scope.parameters())
-                .query((row, index) -> new StockSummary(row.getBigDecimal("total_value"), row.getLong("material_skus"),
+        String skuValueExpr = includeCost ? "SUM(physical * unit_cost)" : "NULL";
+        String totalValueExpr = includeCost ? "COALESCE(SUM(inventory_value), 0)" : "NULL";
+        return db.sql("WITH warehouse_sku AS ("
+                + " SELECT variant_id, " + skuValueExpr + " AS inventory_value,"
+                + " SUM(physical - unavailable - reserved) AS available, SUM(reserved) AS reserved,"
+                + " SUM(incoming) AS incoming, SUM(outgoing) AS outgoing, SUM(reorder_level) AS reorder_level"
+                + " FROM warehouse_inventory_positions"
+                + " WHERE " + scope.condition("warehouse_id")
+                + " GROUP BY warehouse_id, variant_id"
+                + ") SELECT " + totalValueExpr + " AS total_value,"
+                + " COUNT(DISTINCT variant_id) AS material_skus,"
+                + " COUNT(DISTINCT CASE WHEN reserved > 0 THEN variant_id END) AS reserved_skus,"
+                + " COUNT(DISTINCT CASE WHEN available > 0 THEN variant_id END) AS available_skus,"
+                + " COUNT(DISTINCT CASE WHEN incoming > 0 THEN variant_id END) AS incoming_skus,"
+                + " COUNT(DISTINCT CASE WHEN outgoing > 0 THEN variant_id END) AS outgoing_skus,"
+                + " COUNT(CASE WHEN available <= reorder_level THEN 1 END) AS critical_shortages"
+                + " FROM warehouse_sku")
+                .params(scope.parameters())
+                .query((row, index) -> new StockSummary(
+                        includeCost ? row.getBigDecimal("total_value") : null,
+                        row.getLong("material_skus"),
                         row.getLong("reserved_skus"), row.getLong("available_skus"), row.getLong("incoming_skus"),
                         row.getLong("outgoing_skus"), row.getLong("critical_shortages"), pending))
                 .single();
@@ -85,18 +95,21 @@ class LocalWarehouseInventory implements WarehouseInventory {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<StockPosition> positions(long warehouseId, InventoryFilter filter, PageRequest page) {
+    public Page<StockPosition> positions(long warehouseId, InventoryFilter filter, PageRequest page, boolean includeCost) {
         var params = parameters(warehouseId, filter);
         long count = db.sql("SELECT COUNT(*) " + CATALOGUE + POSITION_FILTER).params(params).query(Long.class).single();
-        var rows = db.sql(POSITION_FIELDS + CATALOGUE + POSITION_FILTER + POSITION_ORDER + " LIMIT :size OFFSET :offset")
-                .params(params).param("size", page.size()).param("offset", page.offset()).query(POSITION).list();
+        String fields = includeCost ? POSITION_FIELDS_WITH_COST : POSITION_FIELDS_REDACTED;
+        var rows = db.sql(fields + CATALOGUE + POSITION_FILTER + POSITION_ORDER + " LIMIT :size OFFSET :offset")
+                .params(params).param("size", page.size()).param("offset", page.offset())
+                .query(positionMapper(includeCost)).list();
         return new Page<>(rows, count, page.page(), page.size());
     }
 
     @Override
-    public Stream<StockPosition> export(long warehouseId, InventoryFilter filter) {
-        return db.sql(POSITION_FIELDS + CATALOGUE + POSITION_FILTER + POSITION_ORDER)
-                .params(parameters(warehouseId, filter)).query(POSITION).stream();
+    public Stream<StockPosition> export(long warehouseId, InventoryFilter filter, boolean includeCost) {
+        String fields = includeCost ? POSITION_FIELDS_WITH_COST : POSITION_FIELDS_REDACTED;
+        return db.sql(fields + CATALOGUE + POSITION_FILTER + POSITION_ORDER)
+                .params(parameters(warehouseId, filter)).query(positionMapper(includeCost)).stream();
     }
 
     @Override

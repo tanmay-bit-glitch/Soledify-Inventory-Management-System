@@ -4,7 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 import unittest
 from uuid import uuid4
 
-from test_warehouse_api import call, signed
+from test_warehouse_api import CONFIG, call, signed
+from warehouse_token import token
 
 BASE = "/api/transfers"
 MANAGER = ["warehouse.read", "warehouse.manage", "warehouse.all", "transfer.create", "transfer.approve",
@@ -15,6 +16,8 @@ class TransferApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.manager = signed(MANAGER)
+        cls.checker = token(CONFIG["WAREHOUSE_DEV_SIGNING_KEY"], subject="warehouse-checker-test",
+                            audience=CONFIG.get("JWT_AUDIENCE", "soledify-warehouse"), permissions=MANAGER)
         cls.read_only = signed(["warehouse.read", "warehouse.all"])
         cls.source = cls.warehouse("DEMO-PNQ")
         cls.destination = cls.warehouse("DEMO-NGP")
@@ -45,8 +48,8 @@ class TransferApi(unittest.TestCase):
         return call("POST", f"{path}/{action}", bearer or self.manager, body,
                     {"Idempotency-Key": str(key)} if key else None)
 
-    def assert_action(self, path, action, status, body=None):
-        code, response, _ = self.action(path, action, body)
+    def assert_action(self, path, action, status, body=None, bearer=None):
+        code, response, _ = self.action(path, action, body, bearer=bearer)
         self.assertEqual(code, 200, response)
         self.assertEqual(response["transfer"]["status"], status)
         return response
@@ -57,7 +60,20 @@ class TransferApi(unittest.TestCase):
         path = self.draft()
         self.assertEqual(self.action(path, "approve")[0], 409)
         self.assert_action(path, "submit", "PENDING_APPROVAL")
-        self.assert_action(path, "approve", "APPROVED")
+        # Creator detail omits APPROVE/REJECT while keeping CANCEL; checker sees APPROVE/REJECT
+        creator_detail = call("GET", path, self.manager)[1]
+        self.assertNotIn("APPROVE", creator_detail["actions"])
+        self.assertNotIn("REJECT", creator_detail["actions"])
+        self.assertIn("CANCEL", creator_detail["actions"])
+        checker_detail = call("GET", path, self.checker)[1]
+        self.assertIn("APPROVE", checker_detail["actions"])
+        self.assertIn("REJECT", checker_detail["actions"])
+        # Self-approval and self-rejection return 403 ProblemDetail even with warehouse.all + transfer.approve
+        self_status, self_problem, _ = self.action(path, "approve")
+        self.assertEqual(self_status, 403, self_problem)
+        self.assertEqual(self_problem["status"], 403)
+        self.assertEqual(self.action(path, "reject", {"detail": "Self reject"})[0], 403)
+        self.assert_action(path, "approve", "APPROVED", bearer=self.checker)
         reserved = self.stock(self.source)
         self.assertEqual(reserved["physical"], source["physical"])
         self.assertEqual(reserved["reserved"], source["reserved"] + 10)
@@ -106,7 +122,7 @@ class TransferApi(unittest.TestCase):
         for path in paths:
             self.assert_action(path, "submit", "PENDING_APPROVAL")
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda path: self.action(path, "approve"), paths))
+            results = list(pool.map(lambda path: self.action(path, "approve", bearer=self.checker), paths))
         self.assertEqual(sorted(result[0] for result in results), [200, 409], results)
         for path in paths:
             self.assert_action(path, "cancel", "CANCELLED")
@@ -130,8 +146,10 @@ class TransferApi(unittest.TestCase):
         overview = call("GET", "/api/warehouses/overview", self.manager)[1]
         self.assertEqual(overview["stock"]["pendingTransfers"], before + 1)
         self.assertEqual(self.action(path, "approve", bearer=self.read_only)[0], 403)
-        self.assertEqual(self.action(path, "reject")[0], 400)
-        self.assert_action(path, "reject", "REJECTED", {"detail": "Request replaced"})
+        self.assertEqual(self.action(path, "approve")[0], 403)
+        self.assertEqual(self.action(path, "reject", {"detail": "Creator cannot reject"})[0], 403)
+        self.assertEqual(self.action(path, "reject", bearer=self.checker)[0], 400)
+        self.assert_action(path, "reject", "REJECTED", {"detail": "Request replaced"}, bearer=self.checker)
         self.assertEqual(call("GET", "/api/warehouses/overview", self.manager)[1]["stock"]["pendingTransfers"], before)
 
     def test_04_failed_multiline_approval_rolls_back_earlier_reservations(self):
@@ -143,8 +161,8 @@ class TransferApi(unittest.TestCase):
         blocking = self.draft({**self.payload(), "items": [{"positionId": last["id"], "quantity": 1}]})
         self.assert_action(mixed, "submit", "PENDING_APPROVAL")
         self.assert_action(blocking, "submit", "PENDING_APPROVAL")
-        self.assert_action(blocking, "approve", "APPROVED")
-        self.assertEqual(self.action(mixed, "approve")[0], 409)
+        self.assert_action(blocking, "approve", "APPROVED", bearer=self.checker)
+        self.assertEqual(self.action(mixed, "approve", bearer=self.checker)[0], 409)
         self.assertEqual(self.stock(self.source, first["sku"])["reserved"], first["reserved"])
         self.assertEqual(call("GET", mixed, self.manager)[1]["transfer"]["status"], "PENDING_APPROVAL")
         self.assert_action(mixed, "cancel", "CANCELLED")

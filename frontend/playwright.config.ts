@@ -8,7 +8,9 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     launchOptions: {
       executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH,
-      args: (process.env.PLAYWRIGHT_EXECUTABLE_PATH || process.env.PLAYWRIGHT_CHANNEL) ? ['--disable-gpu', '--disable-dev-shm-usage'] : undefined,
+      args: (process.env.PLAYWRIGHT_EXECUTABLE_PATH || process.env.PLAYWRIGHT_CHANNEL)
+        ? ['--disable-gpu', '--disable-dev-shm-usage']
+        : undefined,
     },
     channel: process.env.PLAYWRIGHT_CHANNEL,
   },

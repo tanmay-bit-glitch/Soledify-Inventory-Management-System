@@ -8,7 +8,7 @@ from test_warehouse_api import call
 
 class RecommendationApi(unittest.TestCase):
     def setUp(self):
-        self.manager = access("project.all","project.manage","bom.manage","recommendations.read","warehouse.read","warehouse.all")
+        self.manager = access("project.all","project.manage","project.create","bom.manage","recommendations.read","warehouse.read","warehouse.all")
         self.approver = access("project.all","project.read","recommendations.approve",subject="qualified-reviewer")
         status, project, _ = call("POST","/api/projects",self.manager,dict(code="REC-" + uuid.uuid4().hex[:10],
             name="Recommendation fixture", site="Example site", managerName="Test Manager", managerSubject="engineer",

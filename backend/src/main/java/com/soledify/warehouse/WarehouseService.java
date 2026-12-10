@@ -63,7 +63,7 @@ class WarehouseService {
                         row.getBigDecimal("utilization"), row.getLong("measured")))
                 .single();
         return new Overview(summary.total(), summary.active(), summary.utilization(), summary.measured(), currency,
-                inventory.summary(scope), scope.manages(), scope.manages() && scope.all(), developmentData);
+                inventory.summary(scope), scope.manages(), scope.canCreate(), developmentData);
     }
 
     private record SiteSummary(long total, long active, BigDecimal utilization, long measured) {}
@@ -104,8 +104,24 @@ class WarehouseService {
             throw conflict("That warehouse code is already in use.");
         }
         long id = key.getKey().longValue();
+        assignCreatorScope(id, scope.actor());
         audit(id, "WAREHOUSE_CREATED", scope.actor(), "Created " + params.get("code") + ".");
         return find(id, false);
+    }
+
+    private void assignCreatorScope(long warehouseId, String actor) {
+        if (!StringUtils.hasText(actor)) {
+            return;
+        }
+        db.sql("""
+                INSERT IGNORE INTO user_warehouse_scopes (user_id, warehouse_id, assigned_by, assigned_at)
+                SELECT id, :warehouseId, :actor, UTC_TIMESTAMP(6)
+                FROM users
+                WHERE subject = :actor
+                """)
+                .param("warehouseId", warehouseId)
+                .param("actor", actor.strip())
+                .update();
     }
 
     @Transactional

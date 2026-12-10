@@ -2,6 +2,8 @@ package com.soledify.customer;
 
 import static com.soledify.customer.CustomerModels.*;
 
+import com.soledify.audit.AuditEventPublisher;
+import com.soledify.audit.SecurityAuditEvent;
 import com.soledify.export.DocumentExportService;
 import com.soledify.export.DocumentExportService.MetaField;
 import com.soledify.export.DocumentExportService.ReportDocument;
@@ -12,6 +14,7 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -28,10 +31,12 @@ class CustomerService {
 
     private final JdbcClient db;
     private final DocumentExportService exports;
+    private final AuditEventPublisher audit;
 
-    CustomerService(JdbcClient db, DocumentExportService exports) {
+    CustomerService(JdbcClient db, DocumentExportService exports, AuditEventPublisher audit) {
         this.db = db;
         this.exports = exports;
+        this.audit = audit;
     }
 
     private static final String SELECT_CUSTOMERS = """
@@ -87,7 +92,7 @@ class CustomerService {
     }
 
     @Transactional
-    Customer create(CustomerInput input) {
+    Customer create(CustomerInput input, String actor) {
         var key = new GeneratedKeyHolder();
         String code = (input.code() == null || input.code().isBlank())
                 ? "CUST-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase()
@@ -120,11 +125,16 @@ class CustomerService {
                     "A customer with this code or email already exists."
             );
         }
-        return find(key.getKey().longValue());
+        long id = key.getKey().longValue();
+        Customer created = find(id);
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "CUSTOMER_CREATED", "CUSTOMER", Long.toString(id), "SUCCESS",
+                "Created customer " + created.code() + ".", Map.of("code", created.code())));
+        return created;
     }
 
     @Transactional
-    Customer update(long id, CustomerInput input) {
+    Customer update(long id, CustomerInput input, String actor) {
         Customer existing = find(id);
         String code = (input.code() == null || input.code().isBlank())
                 ? existing.code()
@@ -168,20 +178,30 @@ class CustomerService {
                     "A customer with this code or email already exists."
             );
         }
-        return find(id);
+        Customer updated = find(id);
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "CUSTOMER_UPDATED", "CUSTOMER", Long.toString(id), "SUCCESS",
+                "Updated customer " + updated.code() + ".", Map.of("code", updated.code())));
+        return updated;
     }
 
     @Transactional
-    Customer deactivate(long id) {
-        find(id);
+    Customer deactivate(long id, String actor) {
+        Customer existing = find(id);
         db.sql("UPDATE customers SET status = 'INACTIVE' WHERE id = :id").param("id", id).update();
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "CUSTOMER_DEACTIVATED", "CUSTOMER", Long.toString(id), "SUCCESS",
+                "Deactivated customer " + existing.code() + ".", Map.of("code", existing.code())));
         return find(id);
     }
 
     @Transactional
-    Customer reactivate(long id) {
-        find(id);
+    Customer reactivate(long id, String actor) {
+        Customer existing = find(id);
         db.sql("UPDATE customers SET status = 'ACTIVE' WHERE id = :id").param("id", id).update();
+        audit.publish(SecurityAuditEvent.of(
+                actor, "SALES", "CUSTOMER_REACTIVATED", "CUSTOMER", Long.toString(id), "SUCCESS",
+                "Reactivated customer " + existing.code() + ".", Map.of("code", existing.code())));
         return find(id);
     }
 

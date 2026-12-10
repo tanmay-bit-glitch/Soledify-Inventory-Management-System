@@ -20,15 +20,19 @@ class ReadinessController {
     private final ReadinessService readiness;
     private final BomController bom;
     private final ProjectStock stock;
+    private final ProjectProcurement procurement;
 
     record Supply(List<ProjectStock.Availability> warehouses, List<ProjectStock.PendingTransfer> pendingTransfers,
-            List<BomController.Material> alternatives, boolean procurementConnected, boolean warehouseScopeAvailable) {}
+            List<BomController.Material> alternatives, boolean procurementConnected, boolean warehouseScopeAvailable,
+            List<ProjectProcurement.Delivery> deliveries) {}
 
-    ReadinessController(ProjectController projects, ReadinessService readiness, BomController bom, ProjectStock stock) {
+    ReadinessController(ProjectController projects, ReadinessService readiness, BomController bom, ProjectStock stock,
+            ProjectProcurement procurement) {
         this.projects = projects;
         this.readiness = readiness;
         this.bom = bom;
         this.stock = stock;
+        this.procurement = procurement;
     }
 
     @GetMapping("/readiness")
@@ -54,7 +58,9 @@ class ReadinessController {
     Supply supply(JwtAuthenticationToken auth,@PathVariable @Positive long projectId,@PathVariable @Positive long lineId) {
         var item = readiness.material(projects.requireProject(auth,projectId,false).id(),lineId);
         var sourcing = bom.stock(auth,projectId,lineId);
+        var sites = stock.sites(auth).stream().map(ProjectStock.Site::id).toList();
         return new Supply(sourcing.warehouses(),stock.pendingTransfers(auth,item.variantId(),item.preferredWarehouseId()),
-                sourcing.alternatives(),false,!stock.sites(auth).isEmpty());
+                sourcing.alternatives(),true,!sites.isEmpty(),
+                procurement.deliveries(item.variantId(),item.preferredWarehouseId(),sites));
     }
 }

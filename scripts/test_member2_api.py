@@ -45,7 +45,7 @@ def call_raw(method, path, bearer=None, body=None):
 
 
 ALL_M2 = [
-    "warehouse.read", "warehouse.all",
+    "warehouse.read", "warehouse.all", "inventory.cost.read",
     "supplier.read", "supplier.manage",
     "purchase_order.read", "purchase_order.manage", "purchase_order.approve",
     "grn.read", "grn.manage",
@@ -63,9 +63,15 @@ class Member2Api(unittest.TestCase):
         cls.creator = m2_token(ALL_M2, subject="m2-creator-" + uuid.uuid4().hex[:6])
         cls.approver = m2_token(ALL_M2, subject="m2-approver-" + uuid.uuid4().hex[:6])
         cls.reader = m2_token([
+            "warehouse.read", "warehouse.all", "inventory.cost.read",
             "supplier.read", "purchase_order.read", "grn.read",
             "customer.read", "quotation.read", "sales_order.read", "analytics.read"
         ], subject="m2-reader")
+        cls.no_cost_reader = m2_token([
+            "warehouse.read", "warehouse.all",
+            "purchase_order.read", "grn.read",
+            "quotation.read", "sales_order.read", "analytics.read"
+        ], subject="m2-nocost-reader")
 
         code, suppliers, _ = call("GET", "/api/suppliers", cls.creator)
         assert code == 200 and len(suppliers) >= 1, suppliers
@@ -322,6 +328,21 @@ class Member2Api(unittest.TestCase):
         self.assertEqual(status, 200, aging)
         self.assertGreater(aging["deadCount"], 0)
         self.assertGreater(aging["deadStockValue"], 0)
+
+        # DEC-10: Reader without inventory.cost.read receives quantities without valuation fields
+        s_nc, analytics_nc, _ = call("GET", "/api/analytics/overview?days=30", self.no_cost_reader)
+        self.assertEqual(s_nc, 200, analytics_nc)
+        self.assertNotIn("totalInventoryValue", analytics_nc)
+        self.assertGreater(analytics_nc["totalSalesRevenue"], 0)
+
+        s_ag_nc, aging_nc, _ = call("GET", "/api/reports/stock-aging?slowDays=30&deadDays=90", self.no_cost_reader)
+        self.assertEqual(s_ag_nc, 200, aging_nc)
+        self.assertNotIn("deadStockValue", aging_nc)
+        self.assertNotIn("slowStockValue", aging_nc)
+        self.assertNotIn("healthyStockValue", aging_nc)
+        for item in aging_nc["items"]:
+            self.assertNotIn("unitCost", item)
+            self.assertNotIn("stockValue", item)
 
         # Exports for all 3 modules
         for path, prefix in (

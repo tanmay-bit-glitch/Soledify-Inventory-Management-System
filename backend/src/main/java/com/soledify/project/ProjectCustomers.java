@@ -36,7 +36,7 @@ class DevelopmentProjectCustomers implements ProjectCustomers {
                 return rows;
             }
         } catch (DataAccessException ignored) {
-            // Fall back cleanly during pre-V15 migration tests.
+            // Fall back cleanly during pre-V20 schema tests or before customer tables exist.
         }
         return dev ? DEV_FALLBACK : List.of();
     }

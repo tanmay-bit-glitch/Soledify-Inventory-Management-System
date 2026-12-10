@@ -5,8 +5,9 @@ import unittest
 from zoneinfo import ZoneInfo
 
 import test_reservation_api
+from test_member2_api import m2_token
 from test_project_api import access
-from test_warehouse_api import call
+from test_warehouse_api import call, signed
 
 
 class ReadinessApi(unittest.TestCase):
@@ -82,10 +83,11 @@ class ReadinessApi(unittest.TestCase):
         self.assertTrue(any(warehouse["incoming"] > 0 for warehouse in supply["warehouses"]))
         self.assertIn(transfer_id,[item["id"] for item in supply["pendingTransfers"]])
         self.assertEqual([item["sku"] for item in supply["alternatives"]],["DEMO-PV550-ALT"])
-        self.assertFalse(supply["procurementConnected"])
+        self.assertTrue(supply["procurementConnected"])
         scoped = access("project.all","project.read")
         self.assertEqual(call("GET",endpoint,scoped)[1]["pendingTransfers"],[])
         self.assertEqual(call("GET",endpoint,scoped)[1]["warehouses"],[])
+        self.assertEqual(call("GET",endpoint,scoped)[1]["deliveries"],[])
         self.assertEqual(call("GET",self.report,self.manager)[1]["summary"]["percent"],0)
         expires = datetime.now(timezone.utc)+timedelta(seconds=2)
         reservation, _ = self.fixture.reserve(self.reservations,self.item,first["id"],10,expires.isoformat())
@@ -100,6 +102,30 @@ class ReadinessApi(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(call("GET",self.project,self.manager)[1]["status"],"MATERIAL_PROCUREMENT")
         self.assertEqual(call("POST",f"/api/transfers/{transfer_id}/cancel",self.manager)[0],200)
+
+    def test_supply_shows_approved_delivery_without_treating_it_as_stock(self):
+        item = call("GET", self.bom, self.manager)[1]
+        site = self.fixture.positions(self.reservations, self.item)[0]["warehouseId"]
+        permissions = ["warehouse.read", "warehouse.all", "supplier.read", "purchase_order.read",
+                       "purchase_order.manage", "purchase_order.approve"]
+        buyer = m2_token(permissions, subject="readiness-buyer")
+        approver = m2_token(permissions, subject="readiness-approver")
+        supplier = next(row for row in call("GET", "/api/suppliers", buyer)[1] if row["status"] == "ACTIVE")
+        delivery_date = (datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=5)).isoformat()
+        status, order, _ = call("POST", "/api/purchase-orders", buyer, dict(
+            supplierId=supplier["id"], warehouseId=site, expectedDeliveryDate=delivery_date,
+            items=[dict(variantId=item["variantId"], quantity=6, unitPrice=100)]))
+        self.assertEqual(status, 201, order)
+        path = f"/api/purchase-orders/{order['id']}"
+        endpoint = self.report + f"/{self.item}/supply"
+        self.assertNotIn(order["id"], [row["orderId"] for row in call("GET", endpoint, self.manager)[1]["deliveries"]])
+        self.assertEqual(call("POST", path + "/submit", buyer)[0], 200)
+        self.assertEqual(call("POST", path + "/approve", approver)[0], 200)
+        delivery = next(row for row in call("GET", endpoint, self.manager)[1]["deliveries"] if row["orderId"] == order["id"])
+        self.assertEqual((delivery["deliveryDate"], delivery["outstanding"]), (delivery_date, 6))
+        scoped = signed(["project.all", "project.read", "warehouse.read"], [9999999])
+        self.assertEqual(call("GET", endpoint, scoped)[1]["deliveries"], [])
+        self.assertEqual(call("GET", self.report, self.manager)[1]["summary"]["percent"], 0)
 
 
 if __name__ == "__main__":

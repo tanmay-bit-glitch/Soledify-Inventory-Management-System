@@ -27,7 +27,7 @@ class SupplierPortalController {
             @RequestParam(required = false) Long supplierId,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "portal.supplier");
-        return service.supplierDashboard(supplierId, Authz.longClaim(auth, "supplier_id"));
+        return service.supplierDashboard(supplierId, Authz.longClaim(auth, "supplier_id"), canPreview(auth));
     }
 
     @PostMapping("/purchase-orders/{poId}/acknowledge")
@@ -37,7 +37,7 @@ class SupplierPortalController {
             @Valid @RequestBody AcknowledgeInput input,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "portal.supplier");
-        return service.acknowledgePo(poId, supplierId, Authz.longClaim(auth, "supplier_id"), input, auth.getName());
+        return service.acknowledgePo(poId, supplierId, Authz.longClaim(auth, "supplier_id"), canPreview(auth), input, auth.getName());
     }
 
     @PostMapping("/purchase-orders/{poId}/message")
@@ -47,7 +47,7 @@ class SupplierPortalController {
             @Valid @RequestBody MessageInput input,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "portal.supplier");
-        return service.postSupplierMessage(poId, supplierId, Authz.longClaim(auth, "supplier_id"), input, auth.getName());
+        return service.postSupplierMessage(poId, supplierId, Authz.longClaim(auth, "supplier_id"), canPreview(auth), input, auth.getName());
     }
 
     @GetMapping("/purchase-orders/{poId}/export/pdf")
@@ -56,6 +56,10 @@ class SupplierPortalController {
             @RequestParam(required = false) Long supplierId,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "portal.supplier");
-        return service.exportSupplierPoPdf(poId, supplierId, Authz.longClaim(auth, "supplier_id"));
+        return service.exportSupplierPoPdf(poId, supplierId, Authz.longClaim(auth, "supplier_id"), canPreview(auth));
+    }
+
+    private static boolean canPreview(JwtAuthenticationToken auth) {
+        return Authz.has(auth, "supplier.read") || Authz.has(auth, "supplier.manage");
     }
 }

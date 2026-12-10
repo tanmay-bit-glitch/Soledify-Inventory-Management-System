@@ -51,6 +51,8 @@ test('manager creates, edits and deactivates a warehouse with a storage zone', a
 test('reader filters and exports real inventory on a mobile viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page, process.env.WAREHOUSE_E2E_READER_TOKEN!);
+  await expect(page.getByText('Restricted', { exact: true })).toBeVisible();
+  await expect(page.getByText('Requires inventory.cost.read', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Add warehouse' })).toHaveCount(0);
   await page.getByRole('searchbox', { name: 'Search warehouses' }).fill('DEMO-PNQ');
   await page.getByRole('link', { name: 'Pune Solar Depot' }).click();
@@ -65,7 +67,16 @@ test('reader filters and exports real inventory on a mobile viewport', async ({ 
   const csv = await readFile(await download.path(), 'utf8');
   expect(csv).toContain('DEMO-INV10');
   expect(csv).not.toContain('DEMO-PV550');
+  expect(csv).not.toContain('Inventory value');
   await page.getByRole('button', { name: 'Stock movements' }).click();
   await expect(page.getByRole('heading', { name: 'Stock movement history' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('reader with inventory.cost.read views warehouse inventory valuation', async ({ page }) => {
+  const costToken = process.env.WAREHOUSE_E2E_COST_READER_TOKEN;
+  test.skip(!costToken, 'Set WAREHOUSE_E2E_COST_READER_TOKEN.');
+  await signIn(page, costToken!);
+  await expect(page.getByText('Requires inventory.cost.read')).toHaveCount(0);
+  await expect(page.getByText(/₹/)).toBeVisible();
 });

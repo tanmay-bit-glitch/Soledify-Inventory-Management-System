@@ -116,7 +116,8 @@ public class BomController {
             @RequestParam(defaultValue="") @Size(max=120) String search,
             @RequestParam(defaultValue="0") @Min(0) int page, @RequestParam(defaultValue="20") @Min(1) @Max(100) int size) {
         projects.requireProject(auth, projectId, false);
-        String filter = CATALOG + " WHERE LOCATE(:search,CONCAT_WS(' ',v.sku,p.name,c.name))>0";
+        String filter = CATALOG + " WHERE v.active=TRUE AND p.active=TRUE AND c.active=TRUE"
+                + " AND LOCATE(:search,CONCAT_WS(' ',v.sku,p.name,c.name))>0";
         long total = db.sql("SELECT COUNT(*)" + filter).param("search",search.strip()).query(Long.class).single();
         var rows = db.sql("SELECT " + MATERIAL + filter + " ORDER BY v.sku LIMIT :size OFFSET :offset")
                 .param("search",search.strip()).param("size",size).param("offset",(long)page*size).query(Material.class).list();
@@ -244,6 +245,7 @@ public class BomController {
     }
 
     private Line insert(JwtAuthenticationToken auth, long projectId, Input input, List<ProjectStock.Site> sites) {
+        requireActiveMaterial(input.variantId());
         var values = parameters(input,material(input.variantId()),sites,null);
         var key = new GeneratedKeyHolder();
         try {
@@ -267,6 +269,23 @@ public class BomController {
     private Material material(long variantId) {
         return db.sql("SELECT " + MATERIAL + CATALOG + " WHERE v.id=:id").param("id",variantId).query(Material.class)
                 .optional().orElseThrow(() -> invalid("Choose an existing catalog SKU."));
+    }
+
+    private void requireActiveMaterial(long variantId) {
+        Boolean active = db.sql("""
+                SELECT (v.active AND p.active AND c.active)
+                FROM product_variants v
+                JOIN products p ON p.id = v.product_id
+                JOIN categories c ON c.id = p.category_id
+                WHERE v.id = :id
+                """)
+                .param("id", variantId)
+                .query(Boolean.class)
+                .optional()
+                .orElseThrow(() -> invalid("Choose an existing catalog SKU."));
+        if (!Boolean.TRUE.equals(active)) {
+            throw conflict("Selected catalog SKU is deactivated and cannot be added to a BOM.");
+        }
     }
 
     private Map<String,Object> parameters(Input input, Material material, List<ProjectStock.Site> sites, Line existing) {

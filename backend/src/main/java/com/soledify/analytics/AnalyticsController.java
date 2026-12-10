@@ -3,6 +3,7 @@ package com.soledify.analytics;
 import static com.soledify.analytics.AnalyticsModels.*;
 
 import com.soledify.shared.Authz;
+import com.soledify.warehouse.WarehouseScope;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ResponseEntity;
@@ -24,7 +25,7 @@ class AnalyticsController {
     @GetMapping("/warehouses")
     java.util.List<AnalyticsService.WarehouseOption> warehouses(JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Analytics permission is required.", "analytics.read", "analytics.manage", "warehouse.read", "warehouse.manage");
-        return service.warehouses();
+        return service.warehouses(WarehouseScope.from(auth));
     }
 
     @GetMapping("/overview")
@@ -33,7 +34,7 @@ class AnalyticsController {
             @RequestParam(required = false) Long warehouseId,
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Analytics permission is required.", "analytics.read", "analytics.manage");
-        return service.overview(days, warehouseId);
+        return service.overview(days, warehouseId, WarehouseScope.from(auth));
     }
 
     @GetMapping("/export/pdf")
@@ -42,7 +43,7 @@ class AnalyticsController {
             @RequestParam(required = false) Long warehouseId,
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Analytics permission is required.", "analytics.read", "analytics.manage");
-        return service.exportPdf(days, warehouseId);
+        return service.exportPdf(days, warehouseId, WarehouseScope.from(auth));
     }
 
     @GetMapping("/export/excel")
@@ -51,6 +52,6 @@ class AnalyticsController {
             @RequestParam(required = false) Long warehouseId,
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Analytics permission is required.", "analytics.read", "analytics.manage");
-        return service.exportExcel(days, warehouseId);
+        return service.exportExcel(days, warehouseId, WarehouseScope.from(auth));
     }
 }

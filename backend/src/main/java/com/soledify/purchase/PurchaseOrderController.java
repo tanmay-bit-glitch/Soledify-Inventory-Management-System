@@ -3,6 +3,7 @@ package com.soledify.purchase;
 import static com.soledify.purchase.PurchaseOrderModels.*;
 
 import com.soledify.shared.Authz;
+import com.soledify.warehouse.WarehouseScope;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -35,7 +36,7 @@ class PurchaseOrderController {
     @GetMapping("/warehouses")
     List<WarehouseOption> warehouses(JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Purchase order permission is required.", "purchase_order.read", "purchase_order.manage", "purchase_order.approve");
-        return service.warehouses();
+        return service.warehouses(WarehouseScope.from(auth));
     }
 
     @GetMapping
@@ -51,7 +52,7 @@ class PurchaseOrderController {
                 "purchase_order.manage",
                 "purchase_order.approve"
         );
-        return service.list(search, status, supplierId);
+        return service.list(search, status, supplierId, WarehouseScope.from(auth));
     }
 
     @GetMapping("/{id}")
@@ -65,7 +66,7 @@ class PurchaseOrderController {
                 "purchase_order.manage",
                 "purchase_order.approve"
         );
-        return service.get(id);
+        return service.get(id, WarehouseScope.from(auth));
     }
 
     @PostMapping
@@ -74,7 +75,7 @@ class PurchaseOrderController {
             @Valid @RequestBody PurchaseOrderInput input,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "purchase_order.manage");
-        return service.create(input, auth.getName());
+        return service.create(input, WarehouseScope.from(auth));
     }
 
     @PutMapping("/{id}")
@@ -83,7 +84,7 @@ class PurchaseOrderController {
             @Valid @RequestBody PurchaseOrderInput input,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "purchase_order.manage");
-        return service.update(id, input, auth.getName());
+        return service.update(id, input, WarehouseScope.from(auth));
     }
 
     @PostMapping("/{id}/submit")
@@ -91,7 +92,7 @@ class PurchaseOrderController {
             @PathVariable long id,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "purchase_order.manage");
-        return service.submit(id, auth.getName());
+        return service.submit(id, WarehouseScope.from(auth));
     }
 
     @PostMapping("/{id}/approve")
@@ -99,7 +100,7 @@ class PurchaseOrderController {
             @PathVariable long id,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "purchase_order.approve");
-        return service.approve(id, auth.getName());
+        return service.approve(id, WarehouseScope.from(auth));
     }
 
     @PostMapping("/{id}/cancel")
@@ -107,19 +108,19 @@ class PurchaseOrderController {
             @PathVariable long id,
             JwtAuthenticationToken auth) {
         Authz.require(auth, "purchase_order.manage");
-        return service.cancel(id, auth.getName());
+        return service.cancel(id, WarehouseScope.from(auth));
     }
 
     @GetMapping("/{id}/export/pdf")
     ResponseEntity<byte[]> exportPdf(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Purchase order permission is required.", "purchase_order.read", "purchase_order.manage", "purchase_order.approve");
-        return service.exportPdf(id);
+        return service.exportPdf(id, WarehouseScope.from(auth));
     }
 
     @GetMapping("/{id}/export/excel")
     ResponseEntity<byte[]> exportExcel(@PathVariable long id, JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Purchase order permission is required.", "purchase_order.read", "purchase_order.manage", "purchase_order.approve");
-        return service.exportExcel(id);
+        return service.exportExcel(id, WarehouseScope.from(auth));
     }
 
     @GetMapping("/export/pdf")
@@ -129,7 +130,7 @@ class PurchaseOrderController {
             @RequestParam(required = false) Long supplierId,
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Purchase order permission is required.", "purchase_order.read", "purchase_order.manage", "purchase_order.approve");
-        return service.exportRegisterPdf(search, status, supplierId);
+        return service.exportRegisterPdf(search, status, supplierId, WarehouseScope.from(auth));
     }
 
     @GetMapping("/export/excel")
@@ -139,6 +140,6 @@ class PurchaseOrderController {
             @RequestParam(required = false) Long supplierId,
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Purchase order permission is required.", "purchase_order.read", "purchase_order.manage", "purchase_order.approve");
-        return service.exportRegisterExcel(search, status, supplierId);
+        return service.exportRegisterExcel(search, status, supplierId, WarehouseScope.from(auth));
     }
 }

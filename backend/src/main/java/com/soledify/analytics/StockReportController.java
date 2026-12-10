@@ -3,6 +3,7 @@ package com.soledify.analytics;
 import static com.soledify.analytics.AnalyticsModels.*;
 
 import com.soledify.shared.Authz;
+import com.soledify.warehouse.WarehouseScope;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.math.BigDecimal;
@@ -28,7 +29,7 @@ class StockReportController {
     java.util.List<AnalyticsService.WarehouseOption> warehouses(JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Report read permission is required.",
                 "analytics.read", "analytics.manage", "warehouse.read", "warehouse.manage");
-        return analytics.warehouses();
+        return analytics.warehouses(WarehouseScope.from(auth));
     }
 
     @GetMapping
@@ -42,7 +43,8 @@ class StockReportController {
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Report read permission is required.",
                 "analytics.read", "analytics.manage", "warehouse.read", "warehouse.manage");
-        return service.agingReport(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search);
+        return service.agingReport(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search,
+                WarehouseScope.from(auth));
     }
 
     @GetMapping("/export/pdf")
@@ -56,7 +58,8 @@ class StockReportController {
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Report read permission is required.",
                 "analytics.read", "analytics.manage", "warehouse.read", "warehouse.manage");
-        return service.exportPdf(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search);
+        return service.exportPdf(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search,
+                WarehouseScope.from(auth));
     }
 
     @GetMapping("/export/excel")
@@ -70,6 +73,7 @@ class StockReportController {
             JwtAuthenticationToken auth) {
         Authz.requireAny(auth, "Report read permission is required.",
                 "analytics.read", "analytics.manage", "warehouse.read", "warehouse.manage");
-        return service.exportExcel(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search);
+        return service.exportExcel(warehouseId, classification, slowDays, deadDays, slowMaxOutbound, search,
+                WarehouseScope.from(auth));
     }
 }

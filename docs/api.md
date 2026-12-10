@@ -37,6 +37,10 @@ curl -fsS -H "Authorization: Bearer $soledify_token" \
 | Readiness | `GET /api/projects/{projectId}/readiness`, `GET /api/projects/{projectId}/shortages`, `GET /api/projects/{projectId}/readiness/{lineId}/supply` | [Readiness API](readiness-phase-7.md) |
 | Recommendations | `GET /api/projects/{projectId}/bom/{lineId}/recommendations`, `GET, POST` on `/reviews` under recommendations, `POST` on `/reviews/{reviewId}/decision` | [Recommendation API](recommendations-phase-8.md#engineering-review) |
 | Forecasts and risk | `GET /api/forecasts`, `GET /api/insights` | [Forecast and insights API](insights-phase-9.md#api-and-storage) |
+| Auth, Users, Roles & Audit (M1) | `POST /api/auth/{login,refresh,logout,change-password}`, `GET /api/auth/me`, `GET /api/workspace`, `/api/users/**`, `/api/roles/**`, `GET /api/permissions`, `GET /api/audit-events`, `GET /api/dashboard/summary` | [Auth & RBAC Design](member-1/authentication-rbac-design.md) |
+| Catalogue & Core Inventory (M1) | `/api/catalog/{units,categories,products,variants}/**`, `GET /api/inventory/{warehouses,summary,positions,movements}/**` | [Catalogue](member-1/catalogue-implementation.md), [Inventory Core](member-1/inventory-core-implementation.md) |
+| Procurement & GRN (M2) | `/api/suppliers/**`, `/api/purchase-orders/**`, `/api/grns/**` | Scope & maker-checker + M1 `InventoryStockService.receiveStock` |
+| Commercial, Analytics & Portals (M2) | `/api/customers/**`, `/api/quotations/**`, `/api/sales-orders/**`, `/api/analytics/**`, `/api/performance/**`, `/api/reports/stock-aging`, `/api/portal/{supplier,customer}/**` | Warehouse scope, `DEC-10` cost redaction, `InventoryStockService` (`SALE`) & partner claim isolation |
 
 Transfer actions in `{operation}` are `submit`, `approve`, `reject`, `dispatch`, `in-transit`, `complete` and `cancel`. Use `/receive` for receipt outcomes. Use `text/csv` for BOM import. The BOM and inventory exports return CSV, and the transfer document returns plain text.
 
