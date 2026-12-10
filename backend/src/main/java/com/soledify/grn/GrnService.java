@@ -472,7 +472,11 @@ class GrnService {
                         line.unitPrice(),
                         BigDecimal.ZERO,
                         grn.grnNumber(),
-                        actor
+                        actor,
+                        "GRN",
+                        grn.grnNumber(),
+                        null,
+                        "GRN:" + id + ":LINE:" + line.id()
                 ));
             }
         }

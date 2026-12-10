@@ -27,6 +27,15 @@ class InventoryRepository {
 
     record PositionKeyRow(long id, long warehouseId, long locationId, long variantId) {}
 
+    record OperationRequestRow(
+            String scope,
+            String requestKey,
+            String payloadSha256,
+            String actor,
+            Long responsePositionId,
+            String responsePayload,
+            Instant completedAt) {}
+
     record PositionLockRow(
             long id,
             long warehouseId,
@@ -97,9 +106,15 @@ class InventoryRepository {
                    p.name AS material_name,
                    v.inventory_unit AS unit,
                    m.movement_type,
+                   m.source_type,
+                   m.source_id,
                    m.quantity_delta,
+                   m.before_physical,
+                   m.after_physical,
                    m.reference,
+                   m.reason_code,
                    m.actor,
+                   m.request_key,
                    m.occurred_at
             """ + MOVEMENT_FROM;
 
@@ -119,7 +134,13 @@ class InventoryRepository {
             r.getBigDecimal("quantity_delta"),
             r.getString("reference"),
             r.getString("actor"),
-            r.getTimestamp("occurred_at").toInstant());
+            r.getTimestamp("occurred_at").toInstant(),
+            r.getString("source_type"),
+            r.getString("source_id"),
+            r.getString("reason_code"),
+            r.getBigDecimal("before_physical"),
+            r.getBigDecimal("after_physical"),
+            r.getString("request_key"));
 
     private final JdbcClient db;
 
@@ -370,6 +391,85 @@ class InventoryRepository {
                 .param("actor", actor)
                 .update(key, "id");
         return key.getKey().longValue();
+    }
+
+    void updateMovementLedger(
+            long movementId,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            BigDecimal beforePhysical,
+            BigDecimal afterPhysical,
+            String requestKey) {
+        db.sql("""
+                UPDATE warehouse_stock_movements
+                SET source_type = :sourceType,
+                    source_id = :sourceId,
+                    reason_code = :reasonCode,
+                    before_physical = :beforePhysical,
+                    after_physical = :afterPhysical,
+                    request_key = :requestKey
+                WHERE id = :id
+                """)
+                .param("sourceType", sourceType)
+                .param("sourceId", sourceId)
+                .param("reasonCode", reasonCode)
+                .param("beforePhysical", beforePhysical)
+                .param("afterPhysical", afterPhysical)
+                .param("requestKey", requestKey)
+                .param("id", movementId)
+                .update();
+    }
+
+    boolean tryReserveOperationKey(String scope, String key, String payloadSha256, String actor) {
+        int inserted = db.sql("""
+                INSERT IGNORE INTO stock_operation_requests (operation_scope, request_key, payload_sha256, actor)
+                VALUES (:scope, :key, :sha, :actor)
+                """)
+                .param("scope", scope)
+                .param("key", key)
+                .param("sha", payloadSha256)
+                .param("actor", actor)
+                .update();
+        return inserted == 1;
+    }
+
+    Optional<OperationRequestRow> lockOperationKey(String scope, String key) {
+        return db.sql("""
+                SELECT operation_scope, request_key, payload_sha256, actor, response_position_id, response_payload, completed_at
+                FROM stock_operation_requests
+                WHERE operation_scope = :scope AND request_key = :key
+                FOR UPDATE
+                """)
+                .param("scope", scope)
+                .param("key", key)
+                .query((r, i) -> {
+                    Timestamp ts = r.getTimestamp("completed_at");
+                    return new OperationRequestRow(
+                            r.getString("operation_scope"),
+                            r.getString("request_key"),
+                            r.getString("payload_sha256"),
+                            r.getString("actor"),
+                            r.getObject("response_position_id", Long.class),
+                            r.getString("response_payload"),
+                            ts == null ? null : ts.toInstant());
+                })
+                .optional();
+    }
+
+    void completeOperationKey(String scope, String key, Long positionId, String payload) {
+        db.sql("""
+                UPDATE stock_operation_requests
+                SET response_position_id = :posId,
+                    response_payload = :payload,
+                    completed_at = UTC_TIMESTAMP(6)
+                WHERE operation_scope = :scope AND request_key = :key
+                """)
+                .param("posId", positionId)
+                .param("payload", payload)
+                .param("scope", scope)
+                .param("key", key)
+                .update();
     }
 
     Optional<InventoryPositionView> findPositionView(long positionId, boolean includeCost) {

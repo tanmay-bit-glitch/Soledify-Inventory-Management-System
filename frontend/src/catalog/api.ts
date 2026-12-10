@@ -72,6 +72,7 @@ export type ProductSummary = {
   categoryId: number;
   categoryName: string;
   name: string;
+  brand: string | null;
   description: string | null;
   variantCount: number;
   skus: string[];
@@ -84,6 +85,7 @@ export type ProductDetail = {
   categoryId: number;
   categoryName: string;
   name: string;
+  brand: string | null;
   description: string | null;
   active: boolean;
   lifecycleToggleSupported: boolean;

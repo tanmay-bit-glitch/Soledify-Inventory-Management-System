@@ -216,7 +216,7 @@ export default function InventoryPage() {
         </div>
 
         <p className="muted section-note">
-          Read-only view. Ad-hoc stock adjustments and commercial receipt/issue workflows remain disabled pending policy (DEC-01) and Member 2 integration (DEC-03).
+          Read-only operational stock view. Durable idempotent stock mutations are recorded with pre/post physical balances across receipts, reservations, transfers, dispatches, and sales shipments; ad-hoc stock adjustments remain disabled pending policy (DEC-01).
         </p>
 
         {tab === 'positions' && (
@@ -295,7 +295,7 @@ export default function InventoryPage() {
                 {movements.value.items.length ? (
                   <Table
                     label="Stock movements"
-                    headers={['Occurred', 'Type', 'SKU & Material', 'Location', 'Delta', 'Reference', 'Actor']}
+                    headers={['Occurred', 'Type', 'SKU & Material', 'Location', 'Delta', 'Before → After', 'Reference', 'Actor']}
                   >
                     {movements.value.items.map((m) => (
                       <tr key={m.id}>
@@ -316,7 +316,24 @@ export default function InventoryPage() {
                           </strong>{' '}
                           <small>{m.unit}</small>
                         </td>
-                        <td>{m.reference}</td>
+                        <td>
+                          {m.beforePhysical != null && m.afterPhysical != null ? (
+                            <span className="mono">
+                              {quantity(m.beforePhysical)} → {quantity(m.afterPhysical)}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          <div>{m.reference}</div>
+                          {m.sourceType && (
+                            <small className="mono">
+                              {m.sourceType}
+                              {m.sourceId ? ` #${m.sourceId}` : ''}
+                            </small>
+                          )}
+                        </td>
                         <td>{m.actor}</td>
                       </tr>
                     ))}

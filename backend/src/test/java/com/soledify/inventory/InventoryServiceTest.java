@@ -242,6 +242,110 @@ class InventoryServiceTest {
         assertDoesNotThrow(() -> service.validateAvailableForTransfer(1L, 77L, new BigDecimal("7")));
     }
 
+    @Test
+    void idempotentKeyReplaysCachedResultAndRejectsMismatchedPayload() {
+        var shaCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        var payloadCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(repository.tryReserveOperationKey(eq("ISSUE"), eq("KEY-ISSUE-1"), shaCaptor.capture(), eq("usr-1")))
+                .thenReturn(true, false);
+        when(repository.lockWarehousesOrdered(List.of(1L)))
+                .thenReturn(List.of(new InventoryRepository.WarehouseLockRow(1L, true)));
+        when(repository.findLocation(10L))
+                .thenReturn(Optional.of(new InventoryRepository.LocationInfo(10L, 1L, "BIN-01", "BIN")));
+        when(repository.findVariant(5L))
+                .thenReturn(Optional.of(new InventoryRepository.VariantInfo(5L, "DEMO-PV550", "each")));
+        when(repository.lockPositionByKey(1L, 10L, 5L))
+                .thenReturn(Optional.of(new InventoryRepository.PositionLockRow(
+                        77L, 1L, 10L, 5L, new BigDecimal("10"), BigDecimal.ZERO, BigDecimal.ZERO,
+                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO)));
+        when(repository.applyIssueBalance(77L, new BigDecimal("2"))).thenReturn(1);
+        when(repository.insertMovement(77L, "SALE", new BigDecimal("-2"), "SO-IDEM", "usr-1")).thenReturn(701L);
+        when(repository.findPositionView(77L, false))
+                .thenReturn(Optional.of(positionView(77L, new BigDecimal("8"), BigDecimal.ZERO,
+                        BigDecimal.ZERO, new BigDecimal("8"), false)));
+        when(repository.findMovementView(701L))
+                .thenReturn(Optional.of(movementView(701L, "SALE", new BigDecimal("-2"))));
+
+        var first = service.issueStock(new IssueCommand(
+                1L, 10L, 5L, new BigDecimal("2"), MovementType.SALE, "SO-IDEM", "usr-1",
+                "SALES_ORDER", "SO-IDEM", null, "KEY-ISSUE-1"));
+        verify(repository).completeOperationKey(eq("ISSUE"), eq("KEY-ISSUE-1"), eq(77L), payloadCaptor.capture());
+
+        when(repository.lockOperationKey("ISSUE", "KEY-ISSUE-1"))
+                .thenReturn(Optional.of(new InventoryRepository.OperationRequestRow(
+                        "ISSUE", "KEY-ISSUE-1", shaCaptor.getValue(), "usr-1",
+                        77L, payloadCaptor.getValue(), Instant.now())));
+
+        // Exact retry with canonically equivalent decimal scale ("2.000" vs "2") replays without applying stock again
+        var replay = service.issueStock(new IssueCommand(
+                1L, 10L, 5L, new BigDecimal("2.000"), MovementType.SALE, "SO-IDEM", "usr-1",
+                "SALES_ORDER", "SO-IDEM", null, "KEY-ISSUE-1"));
+        assertEquals(first.position().physical(), replay.position().physical());
+        assertEquals(first.movements().getFirst().id(), replay.movements().getFirst().id());
+        verify(repository, times(1)).applyIssueBalance(77L, new BigDecimal("2"));
+        verify(repository, times(1)).updateMovementLedger(
+                701L, "SALES_ORDER", "SO-IDEM", null, new BigDecimal("10"), new BigDecimal("8"), "KEY-ISSUE-1");
+
+        // Same key with conflicting quantity -> 409 Conflict
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.issueStock(new IssueCommand(
+                        1L, 10L, 5L, new BigDecimal("3"), MovementType.SALE, "SO-IDEM", "usr-1",
+                        "SALES_ORDER", "SO-IDEM", null, "KEY-ISSUE-1"))).getStatusCode());
+    }
+
+    @Test
+    void adjustStockEnforcesUnitAndInvariantBoundsSupportsUnavailableAndEmitsReasonAudit() {
+        when(repository.lockWarehousesOrdered(List.of(1L)))
+                .thenReturn(List.of(new InventoryRepository.WarehouseLockRow(1L, true)));
+        when(repository.findLocation(10L))
+                .thenReturn(Optional.of(new InventoryRepository.LocationInfo(10L, 1L, "BIN-01", "BIN")));
+        when(repository.findVariant(5L))
+                .thenReturn(Optional.of(new InventoryRepository.VariantInfo(5L, "DEMO-PV550", "each")));
+
+        // Fractional discrete 'each' adjustment -> 400
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> service.adjustStock(new AdjustCommand(
+                        1L, 10L, 5L, new BigDecimal("0.5"), false, "ADJ-FRAC", "usr-adj"))).getStatusCode());
+
+        // Negative adjustment on missing position -> 409
+        when(repository.lockPositionByKey(1L, 10L, 5L)).thenReturn(Optional.empty());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.adjustStock(new AdjustCommand(
+                        1L, 10L, 5L, new BigDecimal("-2"), false, "ADJ-MISS", "usr-adj"))).getStatusCode());
+
+        // Positive physical adjustment creates/locks position, updates ledger with reasonCode, and enriches audit
+        when(repository.lockPositionByKey(1L, 10L, 5L))
+                .thenReturn(Optional.of(new InventoryRepository.PositionLockRow(
+                        77L, 1L, 10L, 5L, new BigDecimal("10"), new BigDecimal("1"), new BigDecimal("2"),
+                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO)));
+        when(repository.applyPhysicalAdjustment(77L, new BigDecimal("5"))).thenReturn(1);
+        when(repository.insertMovement(77L, "ADJUSTMENT_IN", new BigDecimal("5"), "ADJ-COUNT-1", "usr-adj")).thenReturn(801L);
+        when(repository.findPositionView(77L, false))
+                .thenReturn(Optional.of(positionView(77L, new BigDecimal("15"), new BigDecimal("2"),
+                        new BigDecimal("1"), new BigDecimal("12"), false)));
+        when(repository.findMovementView(801L))
+                .thenReturn(Optional.of(movementView(801L, "ADJUSTMENT_IN", new BigDecimal("5"))));
+
+        var posRes = service.adjustStock(new AdjustCommand(
+                1L, 10L, 5L, new BigDecimal("5"), false, "ADJ-COUNT-1", "usr-adj",
+                "ADJUSTMENT", "CNT-1", "CYCLE_COUNT", null));
+        assertEquals(new BigDecimal("15"), posRes.position().physical());
+        verify(repository).updateMovementLedger(
+                801L, "ADJUSTMENT", "CNT-1", "CYCLE_COUNT", new BigDecimal("10"), new BigDecimal("15"), null);
+        var auditEvt = events.getLast();
+        assertEquals("STOCK_ADJUSTED", auditEvt.action());
+        assertEquals("CYCLE_COUNT", auditEvt.metadata().get("reasonCode"));
+        assertEquals("10", auditEvt.metadata().get("beforePhysical"));
+        assertEquals("15", auditEvt.metadata().get("afterPhysical"));
+
+        // Quarantine/unavailable adjustment routes via applyUnavailableAdjustment and invariant failure -> 409
+        when(repository.applyUnavailableAdjustment(77L, new BigDecimal("-2"))).thenReturn(0);
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.adjustStock(new AdjustCommand(
+                        1L, 10L, 5L, new BigDecimal("-2"), true, "ADJ-QUAR", "usr-adj"))).getStatusCode());
+        verify(repository).applyUnavailableAdjustment(77L, new BigDecimal("-2"));
+    }
+
     private static InventoryPositionView positionView(
             long id, BigDecimal phys, BigDecimal res, BigDecimal unavail, BigDecimal avail, boolean costRedacted) {
         return new InventoryPositionView(

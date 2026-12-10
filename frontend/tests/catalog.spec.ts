@@ -74,10 +74,17 @@ test.describe('Phase 2 Product & Material Catalogue UI', () => {
     await page.getByRole('button', { name: 'Save changes' }).click();
     await expect(page.getByText(new RegExp(`Updated variant ${skuEdited} \\(ID #\\d+ preserved\\)`))).toBeVisible();
 
-    // Return to directory & verify SKU search works cleanly
+    // Return to directory & verify SKU search + V16 lifecycle filter/toggle work cleanly
     await page.getByRole('link', { name: 'Back to catalogue' }).click();
     await page.getByLabel('Search products or SKUs').fill(skuEdited);
     await expect(page.getByRole('link', { name: prodName })).toBeVisible();
+    await page.locator('tr', { hasText: prodName }).getByRole('button', { name: 'Deactivate' }).click();
+    await expect(page.getByText(`Deactivated product ${prodName}.`)).toBeVisible();
+    await page.getByLabel('Filter product status').selectOption('false');
+    await expect(page.getByRole('link', { name: prodName })).toBeVisible();
+    await page.locator('tr', { hasText: prodName }).getByRole('button', { name: 'Activate' }).click();
+    await expect(page.getByText(`Activated product ${prodName}.`)).toBeVisible();
+    await page.getByLabel('Filter product status').selectOption('');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
     // Clean up test records via UI (delete variant -> delete product -> delete category)

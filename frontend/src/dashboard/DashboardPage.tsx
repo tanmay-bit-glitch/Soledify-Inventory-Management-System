@@ -1,7 +1,7 @@
 import { AlertTriangle, BriefcaseBusiness, ClipboardCheck, Layers3, Package, RefreshCw, ShoppingCart, Warehouse as WarehouseIcon } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { formatDate, formatMoney } from '../shared/exportDownload';
-import { quantity, useResource } from '../warehouse/api';
+import { quantity, timestamp, useResource } from '../warehouse/api';
 import { Empty, Feedback, Loading, PageHeading } from '../warehouse/ui';
 
 type WarehouseMetrics = {
@@ -98,10 +98,13 @@ export default function DashboardPage() {
             : 'Scoped summary filtered strictly to your assigned warehouses and projects.'
         }
         action={
-          <button className="button" type="button" onClick={reload}>
-            <RefreshCw size={16} aria-hidden="true" />
-            Refresh
-          </button>
+          <div className="actions">
+            <small className="muted">Last updated: {timestamp(value.generatedAt)}</small>
+            <button className="button" type="button" onClick={reload}>
+              <RefreshCw size={16} aria-hidden="true" />
+              Refresh
+            </button>
+          </div>
         }
       />
 

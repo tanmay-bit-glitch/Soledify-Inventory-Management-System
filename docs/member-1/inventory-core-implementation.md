@@ -1,6 +1,6 @@
 # Member 1 — Phase 3 Core Inventory & Shared Transactional Stock Service
 
-Status: Core Phase 3 implementation (`com.soledify.inventory` + `/api/inventory/**` + `/inventory` read-only UI) complete against existing `V1`–`V11` stock tables (`warehouse_inventory_positions` / `warehouse_stock_movements`). Planned additive idempotency/ledger DDL (`V17`) remains an uncreated proposal (`§7` / `GATE-08`). *(Historical isolated MySQL verification ran prior to M1/M2 `V12 -> V13` renumbering; combined fresh/upgrade verification awaits integrated M2 `V12` + M1 `V13`.)*
+Status: **Complete & Verified (including `V17__inventory_service_ledger.sql` Durable Operation Idempotency, Ledger `before/after_physical` & `sourceType`/`sourceId`, GRN Idempotency Wiring, M2/M3 Authoritative Stock Integration, and Updated UI)**. Only unapproved policy-gated endpoints (`POST /api/inventory/adjustments` under `DEC-01`; standalone HTTP receive/issue under `DEC-03`) remain withheld; see [M1_REMAINING_BLOCKERS_AND_HANDOFF.md](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/docs/M1_REMAINING_BLOCKERS_AND_HANDOFF.md).
 
 ---
 
@@ -97,35 +97,85 @@ All integration suites ran exclusively against isolated MySQL 8.4 `soledify_auth
 ## 6. M2 & M3 Integration Seams (Completed in Phase 4 & Integration Batch 2)
 
 - **Phase 4 (M3 Cutover):** Refactored M3's `LocalTransferInventory` and `ProjectReservationInventory` to delegate stock mutations to `InventoryStockService`, while executing M3 security alignment (`DEC-06`, `DEC-07`, `DEC-09`, `DEC-10`) and full `R__sample_*` regression suites.
-- **Integration Batch 2 (M2 Cutover):** Replaced all direct `warehouse_inventory_positions` and `warehouse_stock_movements` SQL mutations in `GrnService.post()` and `SalesOrderService` (`confirm`/`ship`/`cancel`) with `InventoryStockService.receiveStock`, `reserveStock`, and `consumeReservedStock(SALE)` (zero direct stock SQL remains outside `InventoryRepository`), added `WarehouseScope` & `DEC-10` gating across M2, and preserved existing position `unit_cost` rules.
+- **Batch 2 + Final M1 Completion (`V17`):**
+  - Replaced all direct `warehouse_inventory_positions` and `warehouse_stock_movements` SQL mutations in M2 (`GrnService.post()`, `SalesOrderService` `confirm`/`ship`/`cancel`) and M3 (`LocalTransferInventory`, `ProjectReservationInventory`) with M1 `InventoryStockService` calls inside shared ACID transactions.
+  - Added [V17__inventory_service_ledger.sql](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/backend/src/main/resources/db/migration/V17__inventory_service_ledger.sql) (`stock_operation_requests` table + `source_type`, `source_id`, `reason_code`, `before_physical`, `after_physical`, `request_key` on `warehouse_stock_movements`), wired deterministic `GRN:<id>:LINE:<lineId>` keys in `GrnService.post()`, updated `InventoryPage.tsx` to display `Before -> After` balances and `sourceType`/`sourceId`, and serialized concurrent retries on the same warehouse/key cleanly in `InventoryService` (`warehouses FOR UPDATE` before `stock_operation_requests`) to eliminate InnoDB `INSERT IGNORE` S-lock deadlocks.
 
 ---
 
-## 7. Known Limitation — Durable DB Idempotency & Ledger Extension Proposal (`V17` Evaluated & Deferred)
+## 7. Durable DB Idempotency & Ledger Implementation (`V17__inventory_service_ledger.sql` — Verified)
 
-Under the coordinated Flyway sequence (`V12` M2 supplier baseline, `V13` M1 core identity, `V14` Track A RBAC seeds, `V15` persistent audit logs, `V16` reserved catalogue lifecycle, `V18`–`V21` M2 schema), planned `V17` covers durable stock idempotency and ledger metadata (**evaluated in Batch 2 and intentionally deferred without creating the file**). **`V3.warehouse_stock_movements` has no unique `request_key` column or `stock_operation_requests` table today.** Existing caller row locks + transactional status guards (`DRAFT -> POSTED` in GRN, `DRAFT -> CONFIRMED` in Sales Orders, `project_material_requests`, `stock_transfer_receipts`) remain intact without adding risky mid-sprint DDL; durable replay / `409 Conflict` payload-mismatch persistence can still be added additively at reserved slot `V17`.
+**Flyway Checksum:** `-1895604572`
+**SHA-256:** `6D5AA67449AE16D8215923323C2BB13C208027AE66A0820F68B5777D7B477DA0`
 
-### Proposed Additive Migration (`V17` / `GATE-08` — Planned Only, Not Created)
+- **Lock & Replay Contract:** Every mutating `InventoryStockService` method accepting an optional `idempotencyKey` (`<= 128` chars) acquires the target `warehouses` row lock (`ORDER BY id FOR UPDATE`) **before** reading/reserving `(operation_scope, request_key)` in `stock_operation_requests`.
+  - **Exact Replay:** Matching canonical `payload_sha256` with `completed_at IS NOT NULL` returns the saved JSON snapshot immediately without altering stock balances or inserting duplicate movements/audit logs — even if physical stock dropped or the warehouse was later deactivated.
+  - **Conflicting Retry (`409 Conflict`):** Different payload under the same `(operation_scope, request_key)` throws `409 Conflict`.
+  - **Failure / Rollback Atomicity:** Because `INSERT IGNORE INTO stock_operation_requests` executes inside the caller's `@Transactional` Spring JDBC connection, any failure (`409` insufficient stock or movement write fault) rolls back the reserved key alongside stock updates so retries succeed cleanly.
 
-```sql
-CREATE TABLE stock_operation_requests (
-    id BIGINT PRIMARY KEY AUTO_INCREMENT,
-    request_key VARCHAR(120) NOT NULL,
-    operation_type VARCHAR(40) NOT NULL,
-    payload_sha256 CHAR(64) NOT NULL,
-    response_position_id BIGINT NULL,
-    response_payload JSON NULL,
-    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-    UNIQUE KEY uq_stock_operation_request_key (request_key)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+### Core M1 Schema & Stock-Movement Flow Diagrams (`M1 Guide §14 F`)
 
-ALTER TABLE warehouse_stock_movements
-    ADD COLUMN source_type VARCHAR(40) NULL AFTER reference,
-    ADD COLUMN source_id BIGINT NULL AFTER source_type,
-    ADD COLUMN reason_code VARCHAR(60) NULL AFTER source_id,
-    ADD COLUMN before_physical DECIMAL(16,3) NULL AFTER quantity_delta,
-    ADD COLUMN after_physical DECIMAL(16,3) NULL AFTER before_physical,
-    ADD COLUMN request_key VARCHAR(120) NULL AFTER actor,
-    ADD INDEX idx_wsm_source (source_type, source_id),
-    ADD UNIQUE KEY uq_wsm_request_movement (request_key, position_id, movement_type);
+```mermaid
+erDiagram
+    warehouses ||--o{ warehouse_inventory_positions : holds
+    warehouse_locations ||--o{ warehouse_inventory_positions : locates
+    product_variants ||--o{ warehouse_inventory_positions : tracks
+    warehouse_inventory_positions ||--o{ warehouse_stock_movements : logs
+    warehouse_inventory_positions ||--o{ stock_operation_requests : snapshots
+    categories ||--o{ products : groups
+    products ||--o{ product_variants : defines
+
+    warehouse_inventory_positions {
+        bigint id PK
+        bigint warehouse_id FK
+        bigint location_id FK
+        bigint variant_id FK
+        decimal physical
+        decimal unavailable
+        decimal reserved
+        decimal incoming
+        decimal outgoing
+    }
+    warehouse_stock_movements {
+        bigint id PK
+        bigint position_id FK
+        varchar movement_type
+        varchar source_type
+        varchar source_id
+        decimal quantity_delta
+        decimal before_physical
+        decimal after_physical
+        varchar request_key
+    }
+    stock_operation_requests {
+        varchar operation_scope PK
+        varchar request_key PK
+        char payload_sha256
+        bigint response_position_id
+        longtext response_payload
+        timestamp completed_at
+    }
 ```
+
+```mermaid
+flowchart TD
+    Caller["M2 / M3 Workflow Call (@Transactional)"] --> LockWH["1. Lock warehouses ORDER BY id FOR UPDATE"]
+    LockWH --> HasKey{"idempotencyKey present?"}
+    HasKey -- No --> BizCheck["Validate active site, BIN, UnitRules"]
+    HasKey -- Yes --> LockKey["2. SELECT ... FOR UPDATE on stock_operation_requests"]
+    LockKey -- Found --> MatchHash{"SHA-256 matches?"}
+    MatchHash -- No --> Conflict["409 Conflict: payload mismatch"]
+    MatchHash -- Yes --> Replay["Return saved JSON snapshot (no double update)"]
+    LockKey -- Missing --> ReserveKey["3. INSERT IGNORE INTO stock_operation_requests"]
+    ReserveKey --> BizCheck
+    BizCheck --> Apply["4. Lock position FOR UPDATE, apply balance + insert movement + update ledger"]
+    Apply -- Exception --> Rollback["TX Rollback (stock, movement & request key freed)"]
+    Apply -- Success --> SaveSnap["5. UPDATE stock_operation_requests (response_payload, completed_at)"]
+    SaveSnap --> Commit["Commit & Publish SecurityAuditEvent"]
+```
+
+### Latest Verified Inventory Test Evidence (2026-12-10)
+
+- **Offline Backend Unit Tests (`mvn -o test`):** `75` run, `59` passed, `16` skipped (`0` failures), including `InventoryServiceTest` `8/8` (replay, decimal canonical match, `409` payload mismatch, lock ordering, inactive compensating paths).
+- **Real MySQL 8.4 Integration (`soledify_auth_test:3307`, `SOLEDIFY_MYSQL_IT=true`):** `16/16` passed (`InventoryMySqlIntegrationTest` `4/4` proving V17 replay, `before_physical`/`after_physical`, `409` mismatch, Spring `@Transactional` + outer-TX rollback freeing keys, and 3-thread concurrent duplicate-key serialization; `Phase4M3MySqlIntegrationTest` `5/5`; `Batch2CrossModuleMySqlIntegrationTest` `7/7`).
+- **Fresh & Upgrade Flyway (`V1`–`V21`) + `15` Python API Suites + `15` Playwright E2E Specs:** Fresh & Upgrade Flyway `27/27` (`V17` applied cleanly on both), Python API `45` passed / `1` Windows socket skip (`test_inventory_api.py` `2/2`, `test_batch2_integration_api.py` `3/3`), Playwright `23/23` (`inventory.spec.ts` `2/2`), frontend `typecheck`/`lint`/`vite build` exit `0`.

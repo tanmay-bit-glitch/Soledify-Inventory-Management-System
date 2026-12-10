@@ -34,11 +34,25 @@ public final class CatalogModels {
             long categoryId,
             String categoryName,
             String name,
+            String brand,
             String description,
             long variantCount,
             List<String> skus,
             boolean active,
-            boolean lifecycleToggleSupported) {}
+            boolean lifecycleToggleSupported) {
+        public ProductSummary(
+                long id,
+                long categoryId,
+                String categoryName,
+                String name,
+                String description,
+                long variantCount,
+                List<String> skus,
+                boolean active,
+                boolean lifecycleToggleSupported) {
+            this(id, categoryId, categoryName, name, null, description, variantCount, skus, active, lifecycleToggleSupported);
+        }
+    }
 
     public record BomMaterialProfileView(
             String specifications,
@@ -92,16 +106,35 @@ public final class CatalogModels {
             long categoryId,
             String categoryName,
             String name,
+            String brand,
             String description,
             boolean active,
             boolean lifecycleToggleSupported,
             boolean hasReferencedVariants,
-            List<VariantDetail> variants) {}
+            List<VariantDetail> variants) {
+        public ProductDetail(
+                long id,
+                long categoryId,
+                String categoryName,
+                String name,
+                String description,
+                boolean active,
+                boolean lifecycleToggleSupported,
+                boolean hasReferencedVariants,
+                List<VariantDetail> variants) {
+            this(id, categoryId, categoryName, name, null, description, active, lifecycleToggleSupported, hasReferencedVariants, variants);
+        }
+    }
 
     public record ProductInput(
             @NotNull @Positive Long categoryId,
             @NotBlank @Size(max = 160) String name,
-            @Size(max = 4000) String description) {}
+            @Size(max = 120) String brand,
+            @Size(max = 4000) String description) {
+        public ProductInput(Long categoryId, String name, String description) {
+            this(categoryId, name, null, description);
+        }
+    }
 
     public record VariantInput(
             @NotBlank

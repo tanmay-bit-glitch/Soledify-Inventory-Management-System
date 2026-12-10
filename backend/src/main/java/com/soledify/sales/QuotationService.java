@@ -148,7 +148,11 @@ class QuotationService {
                        ) AS available_stock
                 FROM product_variants pv
                 JOIN products p ON p.id = pv.product_id
-                WHERE LOCATE(:search, CONCAT_WS(' ', pv.sku, p.name)) > 0
+                JOIN categories c ON c.id = p.category_id
+                WHERE pv.active = TRUE
+                  AND p.active = TRUE
+                  AND c.active = TRUE
+                  AND LOCATE(:search, CONCAT_WS(' ', pv.sku, p.name)) > 0
                 ORDER BY p.name, pv.sku
                 LIMIT 100
                 """.formatted(scope.condition("pos.warehouse_id")))
@@ -571,10 +575,19 @@ class QuotationService {
             if (!seen.add(item.variantId())) {
                 throw badRequest("Each product variant can only appear once in a quotation.");
             }
-            Integer count = db.sql("SELECT COUNT(*) FROM product_variants WHERE id = :id")
-                    .param("id", item.variantId()).query(Integer.class).single();
-            if (count == 0) {
-                throw badRequest("Product variant " + item.variantId() + " does not exist.");
+            Boolean active = db.sql("""
+                    SELECT (pv.active AND p.active AND c.active)
+                    FROM product_variants pv
+                    JOIN products p ON p.id = pv.product_id
+                    JOIN categories c ON c.id = p.category_id
+                    WHERE pv.id = :id
+                    """)
+                    .param("id", item.variantId())
+                    .query(Boolean.class)
+                    .optional()
+                    .orElseThrow(() -> badRequest("Product variant " + item.variantId() + " does not exist."));
+            if (!Boolean.TRUE.equals(active)) {
+                throw conflict("Product variant " + item.variantId() + " is deactivated and cannot be quoted.");
             }
         }
     }

@@ -2,19 +2,26 @@ package com.soledify.inventory;
 
 import static com.soledify.inventory.InventoryModels.*;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.soledify.audit.AuditEventPublisher;
 import com.soledify.audit.SecurityAuditEvent;
 import com.soledify.catalog.UnitRules;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Service;
@@ -67,10 +74,17 @@ class InventoryService implements InventoryStockService {
 
     private final InventoryRepository repository;
     private final AuditEventPublisher audit;
+    private final ObjectMapper json;
 
     InventoryService(InventoryRepository repository, AuditEventPublisher audit) {
+        this(repository, audit, new ObjectMapper().findAndRegisterModules());
+    }
+
+    @Autowired
+    InventoryService(InventoryRepository repository, AuditEventPublisher audit, ObjectMapper json) {
         this.repository = repository;
         this.audit = audit;
+        this.json = json;
     }
 
     @Override
@@ -81,6 +95,10 @@ class InventoryService implements InventoryStockService {
         }
         String reference = normalizeReference(command.reference());
         String actor = normalizeActor(command.actor());
+        String sourceType = cleanLedgerToken(command.sourceType(), 40, "sourceType");
+        String sourceId = cleanLedgerToken(command.sourceId(), 64, "sourceId");
+        String reasonCode = cleanLedgerToken(command.reasonCode(), 64, "reasonCode");
+        String reqKey = normalizeRequestKey(command.idempotencyKey());
         BigDecimal accepted = nonNegativeDecimal(command.acceptedQuantity(), "acceptedQuantity");
         BigDecimal damaged = nonNegativeDecimal(command.damagedQuantity(), "damagedQuantity");
         BigDecimal totalReceived = accepted.add(damaged);
@@ -96,39 +114,56 @@ class InventoryService implements InventoryStockService {
         BigDecimal unitCost = normalizeMoney(command.unitCost(), "unitCost");
         BigDecimal reorder = normalizeNonNegativeStockScale(command.reorderLevel(), "reorderLevel");
 
-        lockAndValidateActiveWarehouses(List.of(command.warehouseId()));
-        validateBinLocation(command.warehouseId(), command.locationId());
-        var variant = requireVariant(command.variantId());
-        if (accepted.signum() > 0) {
-            validateUnitQuantity(variant.inventoryUnit(), accepted, "acceptedQuantity");
-        }
-        if (damaged.signum() > 0) {
-            validateUnitQuantity(variant.inventoryUnit(), damaged, "damagedQuantity");
-        }
+        String fingerprint = fingerprintParts(
+                command.warehouseId(), command.locationId(), command.variantId(),
+                decKey(accepted), decKey(damaged), acceptedType.name(), decKey(unitCost),
+                decKey(reorder), reference, sourceType, sourceId, reasonCode);
 
-        repository.ensurePositionExists(command.warehouseId(), command.locationId(), command.variantId(), unitCost, reorder);
-        var pos = repository.lockPositionByKey(command.warehouseId(), command.locationId(), command.variantId())
-                .orElseThrow(() -> conflict("Unable to lock target stock position."));
+        var lockedWarehouses = lockWarehousesOnly(List.of(command.warehouseId()));
+        return executeIdempotentMutation("RECEIVE", reqKey, fingerprint, actor, () -> {
+            requireWarehousesActive(lockedWarehouses);
+            validateBinLocation(command.warehouseId(), command.locationId());
+            var variant = requireVariant(command.variantId());
+            if (accepted.signum() > 0) {
+                validateUnitQuantity(variant.inventoryUnit(), accepted, "acceptedQuantity");
+            }
+            if (damaged.signum() > 0) {
+                validateUnitQuantity(variant.inventoryUnit(), damaged, "damagedQuantity");
+            }
 
-        if (repository.applyReceiptBalance(pos.id(), totalReceived, damaged) != 1) {
-            throw conflict("Unable to apply receipt to inventory position " + pos.id() + ".");
-        }
+            repository.ensurePositionExists(
+                    command.warehouseId(), command.locationId(), command.variantId(), unitCost, reorder);
+            var pos = repository.lockPositionByKey(command.warehouseId(), command.locationId(), command.variantId())
+                    .orElseThrow(() -> conflict("Unable to lock target stock position."));
+            BigDecimal runningPhysical = pos.physical();
 
-        List<Long> movementIds = new ArrayList<>(2);
-        if (accepted.signum() > 0) {
-            movementIds.add(repository.insertMovement(pos.id(), acceptedType.name(), accepted, reference, actor));
-        }
-        if (damaged.signum() > 0) {
-            movementIds.add(repository.insertMovement(pos.id(), MovementType.GRN_DAMAGED.name(), damaged, reference, actor));
-        }
+            if (repository.applyReceiptBalance(pos.id(), totalReceived, damaged) != 1) {
+                throw conflict("Unable to apply receipt to inventory position " + pos.id() + ".");
+            }
 
-        audit.publish(SecurityAuditEvent.of(
-                actor, "INVENTORY", "STOCK_RECEIVED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
-                "Recorded stock receipt.",
-                Map.of("warehouseId", command.warehouseId(), "variantId", command.variantId(),
-                        "accepted", accepted.toPlainString(), "damaged", damaged.toPlainString(), "reference", reference)));
+            List<Long> movementIds = new ArrayList<>(2);
+            if (accepted.signum() > 0) {
+                BigDecimal nextPhysical = runningPhysical.add(accepted);
+                movementIds.add(recordMovementWithLedger(
+                        pos.id(), acceptedType.name(), accepted, reference, actor,
+                        sourceType, sourceId, reasonCode, runningPhysical, nextPhysical, reqKey));
+                runningPhysical = nextPhysical;
+            }
+            if (damaged.signum() > 0) {
+                BigDecimal nextPhysical = runningPhysical.add(damaged);
+                movementIds.add(recordMovementWithLedger(
+                        pos.id(), MovementType.GRN_DAMAGED.name(), damaged, reference, actor,
+                        sourceType, sourceId, reasonCode, runningPhysical, nextPhysical, reqKey));
+            }
 
-        return mutationResult(pos.id(), movementIds);
+            audit.publish(SecurityAuditEvent.of(
+                    actor, "INVENTORY", "STOCK_RECEIVED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
+                    "Recorded stock receipt.",
+                    Map.of("warehouseId", command.warehouseId(), "variantId", command.variantId(),
+                            "accepted", accepted.toPlainString(), "damaged", damaged.toPlainString(), "reference", reference)));
+
+            return mutationResult(pos.id(), movementIds);
+        });
     }
 
     @Override
@@ -139,30 +174,45 @@ class InventoryService implements InventoryStockService {
         }
         String reference = normalizeReference(command.reference());
         String actor = normalizeActor(command.actor());
+        String sourceType = cleanLedgerToken(command.sourceType(), 40, "sourceType");
+        String sourceId = cleanLedgerToken(command.sourceId(), 64, "sourceId");
+        String reasonCode = cleanLedgerToken(command.reasonCode(), 64, "reasonCode");
+        String reqKey = normalizeRequestKey(command.idempotencyKey());
         if (command.movementType() == null || !MovementType.isOutboundIssueType(command.movementType())) {
             throw invalid("Issue movementType must be SALE or DISPATCH.");
         }
         BigDecimal qty = positiveDecimal(command.quantity(), "quantity");
 
-        lockAndValidateActiveWarehouses(List.of(command.warehouseId()));
-        validateBinLocation(command.warehouseId(), command.locationId());
-        var variant = requireVariant(command.variantId());
-        validateUnitQuantity(variant.inventoryUnit(), qty, "quantity");
+        String fingerprint = fingerprintParts(
+                command.warehouseId(), command.locationId(), command.variantId(),
+                decKey(qty), command.movementType().name(), reference, sourceType, sourceId, reasonCode);
 
-        var pos = repository.lockPositionByKey(command.warehouseId(), command.locationId(), command.variantId())
-                .orElseThrow(() -> conflict("Insufficient available stock: no stock position exists at the requested bin."));
-        if (repository.applyIssueBalance(pos.id(), qty) != 1) {
-            throw conflict("Insufficient available stock at position " + pos.id() + ".");
-        }
+        var lockedWarehouses = lockWarehousesOnly(List.of(command.warehouseId()));
+        return executeIdempotentMutation("ISSUE", reqKey, fingerprint, actor, () -> {
+            requireWarehousesActive(lockedWarehouses);
+            validateBinLocation(command.warehouseId(), command.locationId());
+            var variant = requireVariant(command.variantId());
+            validateUnitQuantity(variant.inventoryUnit(), qty, "quantity");
 
-        long moveId = repository.insertMovement(pos.id(), command.movementType().name(), qty.negate(), reference, actor);
-        audit.publish(SecurityAuditEvent.of(
-                actor, "INVENTORY", "STOCK_ISSUED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
-                "Recorded outbound stock issue.",
-                Map.of("warehouseId", command.warehouseId(), "variantId", command.variantId(),
-                        "movementType", command.movementType().name(), "quantity", qty.toPlainString(), "reference", reference)));
+            var pos = repository.lockPositionByKey(command.warehouseId(), command.locationId(), command.variantId())
+                    .orElseThrow(() -> conflict("Insufficient available stock: no stock position exists at the requested bin."));
+            if (repository.applyIssueBalance(pos.id(), qty) != 1) {
+                throw conflict("Insufficient available stock at position " + pos.id() + ".");
+            }
 
-        return mutationResult(pos.id(), List.of(moveId));
+            BigDecimal before = pos.physical();
+            BigDecimal after = before.subtract(qty);
+            long moveId = recordMovementWithLedger(
+                    pos.id(), command.movementType().name(), qty.negate(), reference, actor,
+                    sourceType, sourceId, reasonCode, before, after, reqKey);
+            audit.publish(SecurityAuditEvent.of(
+                    actor, "INVENTORY", "STOCK_ISSUED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
+                    "Recorded outbound stock issue.",
+                    Map.of("warehouseId", command.warehouseId(), "variantId", command.variantId(),
+                            "movementType", command.movementType().name(), "quantity", qty.toPlainString(), "reference", reference)));
+
+            return mutationResult(pos.id(), List.of(moveId));
+        });
     }
 
     @Override
@@ -173,6 +223,10 @@ class InventoryService implements InventoryStockService {
         }
         String reference = normalizeReference(command.reference());
         String actor = normalizeActor(command.actor());
+        String sourceType = cleanLedgerToken(command.sourceType(), 40, "sourceType");
+        String sourceId = cleanLedgerToken(command.sourceId(), 64, "sourceId");
+        String reasonCode = cleanLedgerToken(command.reasonCode(), 64, "reasonCode");
+        String reqKey = normalizeRequestKey(command.idempotencyKey());
         BigDecimal delta = command.quantityDelta();
         if (delta == null || delta.signum() == 0) {
             throw invalid("Adjustment quantityDelta must be non-zero.");
@@ -180,40 +234,60 @@ class InventoryService implements InventoryStockService {
         BigDecimal absDelta = delta.abs();
         validateScaleAndBounds(absDelta, "quantityDelta");
 
-        lockAndValidateActiveWarehouses(List.of(command.warehouseId()));
-        validateBinLocation(command.warehouseId(), command.locationId());
-        var variant = requireVariant(command.variantId());
-        validateUnitQuantity(variant.inventoryUnit(), absDelta, "quantityDelta");
+        String fingerprint = fingerprintParts(
+                command.warehouseId(), command.locationId(), command.variantId(),
+                decKey(delta), command.unavailableAdjustment(), reference, sourceType, sourceId, reasonCode);
 
-        InventoryRepository.PositionLockRow pos;
-        if (delta.signum() > 0) {
-            repository.ensurePositionExists(
-                    command.warehouseId(), command.locationId(), command.variantId(), BigDecimal.ZERO, BigDecimal.ZERO);
-            pos = repository.lockPositionByKey(command.warehouseId(), command.locationId(), command.variantId())
-                    .orElseThrow(() -> conflict("Unable to lock stock position."));
-        } else {
-            pos = repository.lockPositionByKey(command.warehouseId(), command.locationId(), command.variantId())
-                    .orElseThrow(() -> conflict("Cannot reduce stock on a non-existent position."));
-        }
+        var lockedWarehouses = lockWarehousesOnly(List.of(command.warehouseId()));
+        return executeIdempotentMutation("ADJUST", reqKey, fingerprint, actor, () -> {
+            requireWarehousesActive(lockedWarehouses);
+            validateBinLocation(command.warehouseId(), command.locationId());
+            var variant = requireVariant(command.variantId());
+            validateUnitQuantity(variant.inventoryUnit(), absDelta, "quantityDelta");
 
-        int updated = command.unavailableAdjustment()
-                ? repository.applyUnavailableAdjustment(pos.id(), delta)
-                : repository.applyPhysicalAdjustment(pos.id(), delta);
-        if (updated != 1) {
-            throw conflict("Adjustment violates stock balance invariants (available/reserved/unavailable bounds).");
-        }
+            InventoryRepository.PositionLockRow pos;
+            if (delta.signum() > 0) {
+                repository.ensurePositionExists(
+                        command.warehouseId(), command.locationId(), command.variantId(), BigDecimal.ZERO, BigDecimal.ZERO);
+                pos = repository.lockPositionByKey(command.warehouseId(), command.locationId(), command.variantId())
+                        .orElseThrow(() -> conflict("Unable to lock stock position."));
+            } else {
+                pos = repository.lockPositionByKey(command.warehouseId(), command.locationId(), command.variantId())
+                        .orElseThrow(() -> conflict("Cannot reduce stock on a non-existent position."));
+            }
 
-        String moveType = delta.signum() > 0 ? MovementType.ADJUSTMENT_IN.name() : MovementType.ADJUSTMENT_OUT.name();
-        long moveId = repository.insertMovement(pos.id(), moveType, delta, reference, actor);
+            int updated = command.unavailableAdjustment()
+                    ? repository.applyUnavailableAdjustment(pos.id(), delta)
+                    : repository.applyPhysicalAdjustment(pos.id(), delta);
+            if (updated != 1) {
+                throw conflict("Adjustment violates stock balance invariants (available/reserved/unavailable bounds).");
+            }
 
-        audit.publish(SecurityAuditEvent.of(
-                actor, "INVENTORY", "STOCK_ADJUSTED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
-                "Recorded stock balance adjustment.",
-                Map.of("warehouseId", command.warehouseId(), "variantId", command.variantId(),
-                        "delta", delta.toPlainString(), "unavailableAdjustment", command.unavailableAdjustment(),
-                        "reference", reference)));
+            String moveType = delta.signum() > 0 ? MovementType.ADJUSTMENT_IN.name() : MovementType.ADJUSTMENT_OUT.name();
+            BigDecimal before = pos.physical();
+            BigDecimal after = before.add(delta);
+            long moveId = recordMovementWithLedger(
+                    pos.id(), moveType, delta, reference, actor,
+                    sourceType, sourceId, reasonCode, before, after, reqKey);
 
-        return mutationResult(pos.id(), List.of(moveId));
+            var auditMeta = new java.util.LinkedHashMap<String, Object>();
+            auditMeta.put("warehouseId", command.warehouseId());
+            auditMeta.put("variantId", command.variantId());
+            auditMeta.put("delta", delta.toPlainString());
+            auditMeta.put("unavailableAdjustment", command.unavailableAdjustment());
+            auditMeta.put("reference", reference);
+            auditMeta.put("beforePhysical", before.toPlainString());
+            auditMeta.put("afterPhysical", after.toPlainString());
+            if (reasonCode != null) {
+                auditMeta.put("reasonCode", reasonCode);
+            }
+            audit.publish(SecurityAuditEvent.of(
+                    actor, "INVENTORY", "STOCK_ADJUSTED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
+                    "Recorded stock balance adjustment.",
+                    auditMeta));
+
+            return mutationResult(pos.id(), List.of(moveId));
+        });
     }
 
     @Override
@@ -223,27 +297,39 @@ class InventoryService implements InventoryStockService {
             throw invalid("Reservation delta must be non-zero.");
         }
         String actor = normalizeActor(command.actor());
+        String sourceType = cleanLedgerToken(command.sourceType(), 40, "sourceType");
+        String sourceId = cleanLedgerToken(command.sourceId(), 64, "sourceId");
+        String reasonCode = cleanLedgerToken(command.reasonCode(), 64, "reasonCode");
+        String reqKey = normalizeRequestKey(command.idempotencyKey());
+        String fingerprint = fingerprintParts(
+                command.positionId(), decKey(command.delta()), sourceType, sourceId, reasonCode);
+
         var key = repository.findPositionKey(command.positionId())
                 .orElseThrow(() -> notFound("Stock position not found."));
         // Positive reservations require an active warehouse; releases/cancellations/expiry may compensate inactive sites.
-        lockAndValidateWarehouses(List.of(key.warehouseId()), command.delta().signum() > 0);
-        var pos = repository.lockPositionById(command.positionId())
-                .orElseThrow(() -> notFound("Stock position not found."));
-        var variant = requireVariant(pos.variantId());
-        validateUnitQuantity(variant.inventoryUnit(), command.delta().abs(), "delta");
+        var lockedWarehouses = lockWarehousesOnly(List.of(key.warehouseId()));
+        return executeIdempotentPosition("RESERVE", reqKey, fingerprint, actor, () -> {
+            if (command.delta().signum() > 0) {
+                requireWarehousesActive(lockedWarehouses);
+            }
+            var pos = repository.lockPositionById(command.positionId())
+                    .orElseThrow(() -> notFound("Stock position not found."));
+            var variant = requireVariant(pos.variantId());
+            validateUnitQuantity(variant.inventoryUnit(), command.delta().abs(), "delta");
 
-        if (repository.applyReservationDelta(pos.id(), command.delta()) != 1) {
-            throw conflict("The stock position does not have enough available stock for this reservation change.");
-        }
+            if (repository.applyReservationDelta(pos.id(), command.delta()) != 1) {
+                throw conflict("The stock position does not have enough available stock for this reservation change.");
+            }
 
-        String action = command.delta().signum() > 0 ? "STOCK_RESERVED" : "STOCK_RESERVATION_RELEASED";
-        audit.publish(SecurityAuditEvent.of(
-                actor, "INVENTORY", action, "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
-                "Updated reserved quantity.",
-                Map.of("delta", command.delta().toPlainString(), "variantId", pos.variantId())));
+            String action = command.delta().signum() > 0 ? "STOCK_RESERVED" : "STOCK_RESERVATION_RELEASED";
+            audit.publish(SecurityAuditEvent.of(
+                    actor, "INVENTORY", action, "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
+                    "Updated reserved quantity.",
+                    Map.of("delta", command.delta().toPlainString(), "variantId", pos.variantId())));
 
-        return repository.findPositionView(pos.id(), false)
-                .orElseThrow(() -> notFound("Stock position not found."));
+            return repository.findPositionView(pos.id(), false)
+                    .orElseThrow(() -> notFound("Stock position not found."));
+        });
     }
 
     @Override
@@ -254,6 +340,10 @@ class InventoryService implements InventoryStockService {
         }
         String reference = normalizeReference(command.reference());
         String actor = normalizeActor(command.actor());
+        String sourceType = cleanLedgerToken(command.sourceType(), 40, "sourceType");
+        String sourceId = cleanLedgerToken(command.sourceId(), 64, "sourceId");
+        String reasonCode = cleanLedgerToken(command.reasonCode(), 64, "reasonCode");
+        String reqKey = normalizeRequestKey(command.idempotencyKey());
         MovementType moveType = command.movementType() == null
                 ? MovementType.PROJECT_DISPATCH
                 : command.movementType();
@@ -262,25 +352,35 @@ class InventoryService implements InventoryStockService {
         }
         BigDecimal qty = positiveDecimal(command.quantity(), "quantity");
 
+        String fingerprint = fingerprintParts(
+                command.positionId(), decKey(qty), moveType.name(), reference, sourceType, sourceId, reasonCode);
+
         var key = repository.findPositionKey(command.positionId())
                 .orElseThrow(() -> notFound("Stock position not found."));
-        lockAndValidateActiveWarehouses(List.of(key.warehouseId()));
-        var pos = repository.lockPositionById(command.positionId())
-                .orElseThrow(() -> notFound("Stock position not found."));
-        var variant = requireVariant(pos.variantId());
-        validateUnitQuantity(variant.inventoryUnit(), qty, "quantity");
+        var lockedWarehouses = lockWarehousesOnly(List.of(key.warehouseId()));
+        return executeIdempotentMutation("CONSUME_RESERVED", reqKey, fingerprint, actor, () -> {
+            requireWarehousesActive(lockedWarehouses);
+            var pos = repository.lockPositionById(command.positionId())
+                    .orElseThrow(() -> notFound("Stock position not found."));
+            var variant = requireVariant(pos.variantId());
+            validateUnitQuantity(variant.inventoryUnit(), qty, "quantity");
 
-        if (repository.applyConsumeReserved(pos.id(), qty) != 1) {
-            throw conflict("Insufficient eligible reserved stock at position " + pos.id() + ".");
-        }
+            if (repository.applyConsumeReserved(pos.id(), qty) != 1) {
+                throw conflict("Insufficient eligible reserved stock at position " + pos.id() + ".");
+            }
 
-        long moveId = repository.insertMovement(pos.id(), moveType.name(), qty.negate(), reference, actor);
-        audit.publish(SecurityAuditEvent.of(
-                actor, "INVENTORY", "STOCK_RESERVED_CONSUMED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
-                "Consumed reserved stock with movement.",
-                Map.of("movementType", moveType.name(), "quantity", qty.toPlainString(), "reference", reference)));
+            BigDecimal before = pos.physical();
+            BigDecimal after = before.subtract(qty);
+            long moveId = recordMovementWithLedger(
+                    pos.id(), moveType.name(), qty.negate(), reference, actor,
+                    sourceType, sourceId, reasonCode, before, after, reqKey);
+            audit.publish(SecurityAuditEvent.of(
+                    actor, "INVENTORY", "STOCK_RESERVED_CONSUMED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
+                    "Consumed reserved stock with movement.",
+                    Map.of("movementType", moveType.name(), "quantity", qty.toPlainString(), "reference", reference)));
 
-        return mutationResult(pos.id(), List.of(moveId));
+            return mutationResult(pos.id(), List.of(moveId));
+        });
     }
 
     @Override
@@ -290,24 +390,36 @@ class InventoryService implements InventoryStockService {
             throw invalid("Transfer reservation delta must be non-zero.");
         }
         String actor = normalizeActor(command.actor());
+        String sourceType = cleanLedgerToken(command.sourceType(), 40, "sourceType");
+        String sourceId = cleanLedgerToken(command.sourceId(), 64, "sourceId");
+        String reasonCode = cleanLedgerToken(command.reasonCode(), 64, "reasonCode");
+        String reqKey = normalizeRequestKey(command.idempotencyKey());
+        String fingerprint = fingerprintParts(
+                command.positionId(), decKey(command.delta()), sourceType, sourceId, reasonCode);
+
         var key = repository.findPositionKey(command.positionId())
                 .orElseThrow(() -> notFound("Stock position not found."));
         // Transfer approval requires active warehouse; cancelling an APPROVED transfer can release holds even if inactive.
-        lockAndValidateWarehouses(List.of(key.warehouseId()), command.delta().signum() > 0);
-        var pos = repository.lockPositionById(command.positionId())
-                .orElseThrow(() -> notFound("Stock position not found."));
-        var variant = requireVariant(pos.variantId());
-        validateUnitQuantity(variant.inventoryUnit(), command.delta().abs(), "delta");
+        var lockedWarehouses = lockWarehousesOnly(List.of(key.warehouseId()));
+        return executeIdempotentPosition("TRANSFER_RESERVE", reqKey, fingerprint, actor, () -> {
+            if (command.delta().signum() > 0) {
+                requireWarehousesActive(lockedWarehouses);
+            }
+            var pos = repository.lockPositionById(command.positionId())
+                    .orElseThrow(() -> notFound("Stock position not found."));
+            var variant = requireVariant(pos.variantId());
+            validateUnitQuantity(variant.inventoryUnit(), command.delta().abs(), "delta");
 
-        if (repository.applyTransferReserveDelta(pos.id(), command.delta()) != 1) {
-            throw conflict("Insufficient stock or changed transfer reservation at position " + pos.id() + ".");
-        }
-        audit.publish(SecurityAuditEvent.of(
-                actor, "INVENTORY", "TRANSFER_STOCK_RESERVED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
-                "Updated outgoing transfer hold.", Map.of("delta", command.delta().toPlainString())));
+            if (repository.applyTransferReserveDelta(pos.id(), command.delta()) != 1) {
+                throw conflict("Insufficient stock or changed transfer reservation at position " + pos.id() + ".");
+            }
+            audit.publish(SecurityAuditEvent.of(
+                    actor, "INVENTORY", "TRANSFER_STOCK_RESERVED", "INVENTORY_POSITION", Long.toString(pos.id()), "SUCCESS",
+                    "Updated outgoing transfer hold.", Map.of("delta", command.delta().toPlainString())));
 
-        return repository.findPositionView(pos.id(), false)
-                .orElseThrow(() -> notFound("Stock position not found."));
+            return repository.findPositionView(pos.id(), false)
+                    .orElseThrow(() -> notFound("Stock position not found."));
+        });
     }
 
     @Override
@@ -318,7 +430,15 @@ class InventoryService implements InventoryStockService {
         }
         String reference = normalizeReference(command.reference());
         String actor = normalizeActor(command.actor());
+        String sourceType = cleanLedgerToken(command.sourceType(), 40, "sourceType");
+        String sourceId = cleanLedgerToken(command.sourceId(), 64, "sourceId");
+        String reasonCode = cleanLedgerToken(command.reasonCode(), 64, "reasonCode");
+        String reqKey = normalizeRequestKey(command.idempotencyKey());
         BigDecimal qty = positiveDecimal(command.quantity(), "quantity");
+
+        String fingerprint = fingerprintParts(
+                command.sourcePositionId(), command.destinationWarehouseId(), command.destinationLocationId(),
+                decKey(qty), reference, sourceType, sourceId, reasonCode);
 
         var sourceKey = repository.findPositionKey(command.sourcePositionId())
                 .orElseThrow(() -> notFound("Source stock position not found."));
@@ -326,26 +446,33 @@ class InventoryService implements InventoryStockService {
                 && sourceKey.locationId() == command.destinationLocationId()) {
             throw invalid("Transfer destination bin must differ from source bin.");
         }
-        lockAndValidateActiveWarehouses(List.of(sourceKey.warehouseId(), command.destinationWarehouseId()));
-        validateBinLocation(command.destinationWarehouseId(), command.destinationLocationId());
-        var variant = requireVariant(sourceKey.variantId());
-        validateUnitQuantity(variant.inventoryUnit(), qty, "quantity");
+        var lockedWarehouses = lockWarehousesOnly(List.of(sourceKey.warehouseId(), command.destinationWarehouseId()));
+        return executeIdempotentMutation("TRANSFER_DISPATCH", reqKey, fingerprint, actor, () -> {
+            requireWarehousesActive(lockedWarehouses);
+            validateBinLocation(command.destinationWarehouseId(), command.destinationLocationId());
+            var variant = requireVariant(sourceKey.variantId());
+            validateUnitQuantity(variant.inventoryUnit(), qty, "quantity");
 
-        var source = repository.lockPositionById(sourceKey.id())
-                .orElseThrow(() -> notFound("Source stock position not found."));
-        if (repository.applyTransferDispatch(source.id(), qty) != 1) {
-            throw conflict("Insufficient reserved/outgoing stock for transfer dispatch at position " + source.id() + ".");
-        }
-        repository.upsertIncomingPosition(
-                command.destinationWarehouseId(), command.destinationLocationId(), source.variantId(), qty, source.unitCost());
+            var source = repository.lockPositionById(sourceKey.id())
+                    .orElseThrow(() -> notFound("Source stock position not found."));
+            if (repository.applyTransferDispatch(source.id(), qty) != 1) {
+                throw conflict("Insufficient reserved/outgoing stock for transfer dispatch at position " + source.id() + ".");
+            }
+            repository.upsertIncomingPosition(
+                    command.destinationWarehouseId(), command.destinationLocationId(), source.variantId(), qty, source.unitCost());
 
-        long moveId = repository.insertMovement(source.id(), MovementType.TRANSFER_OUT.name(), qty.negate(), reference, actor);
-        audit.publish(SecurityAuditEvent.of(
-                actor, "INVENTORY", "STOCK_TRANSFER_DISPATCHED", "INVENTORY_POSITION", Long.toString(source.id()), "SUCCESS",
-                "Dispatched transfer stock.",
-                Map.of("destinationWarehouseId", command.destinationWarehouseId(), "quantity", qty.toPlainString(), "reference", reference)));
+            BigDecimal before = source.physical();
+            BigDecimal after = before.subtract(qty);
+            long moveId = recordMovementWithLedger(
+                    source.id(), MovementType.TRANSFER_OUT.name(), qty.negate(), reference, actor,
+                    sourceType, sourceId, reasonCode, before, after, reqKey);
+            audit.publish(SecurityAuditEvent.of(
+                    actor, "INVENTORY", "STOCK_TRANSFER_DISPATCHED", "INVENTORY_POSITION", Long.toString(source.id()), "SUCCESS",
+                    "Dispatched transfer stock.",
+                    Map.of("destinationWarehouseId", command.destinationWarehouseId(), "quantity", qty.toPlainString(), "reference", reference)));
 
-        return mutationResult(source.id(), List.of(moveId));
+            return mutationResult(source.id(), List.of(moveId));
+        });
     }
 
     @Override
@@ -356,6 +483,10 @@ class InventoryService implements InventoryStockService {
         }
         String reference = normalizeReference(command.reference());
         String actor = normalizeActor(command.actor());
+        String sourceType = cleanLedgerToken(command.sourceType(), 40, "sourceType");
+        String sourceId = cleanLedgerToken(command.sourceId(), 64, "sourceId");
+        String reasonCode = cleanLedgerToken(command.reasonCode(), 64, "reasonCode");
+        String reqKey = normalizeRequestKey(command.idempotencyKey());
         BigDecimal received = nonNegativeDecimal(command.receivedQuantity(), "receivedQuantity");
         BigDecimal damaged = nonNegativeDecimal(command.damagedQuantity(), "damagedQuantity");
         BigDecimal missing = nonNegativeDecimal(command.missingQuantity(), "missingQuantity");
@@ -364,6 +495,10 @@ class InventoryService implements InventoryStockService {
             throw invalid("Transfer receipt must account for positive quantity.");
         }
 
+        String fingerprint = fingerprintParts(
+                command.sourcePositionId(), command.destinationWarehouseId(), command.destinationLocationId(),
+                decKey(received), decKey(damaged), decKey(missing), reference, sourceType, sourceId, reasonCode);
+
         var sourceKey = repository.findPositionKey(command.sourcePositionId())
                 .orElseThrow(() -> notFound("Source stock position not found."));
         if (sourceKey.warehouseId() == command.destinationWarehouseId()
@@ -371,43 +506,53 @@ class InventoryService implements InventoryStockService {
             throw invalid("Transfer destination bin must differ from source bin.");
         }
         // In-transit transfers already left source; allow receiving even if a warehouse became inactive while in transit.
-        lockAndValidateWarehouses(List.of(sourceKey.warehouseId(), command.destinationWarehouseId()), false);
-        validateBinLocation(command.destinationWarehouseId(), command.destinationLocationId());
-        var variant = requireVariant(sourceKey.variantId());
-        if (received.signum() > 0) {
-            validateUnitQuantity(variant.inventoryUnit(), received, "receivedQuantity");
-        }
-        if (damaged.signum() > 0) {
-            validateUnitQuantity(variant.inventoryUnit(), damaged, "damagedQuantity");
-        }
-        if (missing.signum() > 0) {
-            validateUnitQuantity(variant.inventoryUnit(), missing, "missingQuantity");
-        }
+        lockWarehousesOnly(List.of(sourceKey.warehouseId(), command.destinationWarehouseId()));
+        return executeIdempotentMutation("TRANSFER_RECEIVE", reqKey, fingerprint, actor, () -> {
+            validateBinLocation(command.destinationWarehouseId(), command.destinationLocationId());
+            var variant = requireVariant(sourceKey.variantId());
+            if (received.signum() > 0) {
+                validateUnitQuantity(variant.inventoryUnit(), received, "receivedQuantity");
+            }
+            if (damaged.signum() > 0) {
+                validateUnitQuantity(variant.inventoryUnit(), damaged, "damagedQuantity");
+            }
+            if (missing.signum() > 0) {
+                validateUnitQuantity(variant.inventoryUnit(), missing, "missingQuantity");
+            }
 
-        var dest = repository.lockPositionByKey(
-                        command.destinationWarehouseId(), command.destinationLocationId(), sourceKey.variantId())
-                .orElseThrow(() -> conflict("Destination no longer holds expected in-transit stock."));
+            var dest = repository.lockPositionByKey(
+                            command.destinationWarehouseId(), command.destinationLocationId(), sourceKey.variantId())
+                    .orElseThrow(() -> conflict("Destination no longer holds expected in-transit stock."));
+            BigDecimal runningPhysical = dest.physical();
 
-        BigDecimal physicalAdd = received.add(damaged);
-        if (repository.applyTransferReceive(dest.id(), accounted, physicalAdd, damaged) != 1) {
-            throw conflict("Destination no longer holds expected incoming stock quantity.");
-        }
+            BigDecimal physicalAdd = received.add(damaged);
+            if (repository.applyTransferReceive(dest.id(), accounted, physicalAdd, damaged) != 1) {
+                throw conflict("Destination no longer holds expected incoming stock quantity.");
+            }
 
-        List<Long> movementIds = new ArrayList<>(2);
-        if (received.signum() > 0) {
-            movementIds.add(repository.insertMovement(dest.id(), MovementType.TRANSFER_IN.name(), received, reference, actor));
-        }
-        if (damaged.signum() > 0) {
-            movementIds.add(repository.insertMovement(dest.id(), MovementType.TRANSFER_DAMAGED.name(), damaged, reference, actor));
-        }
+            List<Long> movementIds = new ArrayList<>(2);
+            if (received.signum() > 0) {
+                BigDecimal nextPhysical = runningPhysical.add(received);
+                movementIds.add(recordMovementWithLedger(
+                        dest.id(), MovementType.TRANSFER_IN.name(), received, reference, actor,
+                        sourceType, sourceId, reasonCode, runningPhysical, nextPhysical, reqKey));
+                runningPhysical = nextPhysical;
+            }
+            if (damaged.signum() > 0) {
+                BigDecimal nextPhysical = runningPhysical.add(damaged);
+                movementIds.add(recordMovementWithLedger(
+                        dest.id(), MovementType.TRANSFER_DAMAGED.name(), damaged, reference, actor,
+                        sourceType, sourceId, reasonCode, runningPhysical, nextPhysical, reqKey));
+            }
 
-        audit.publish(SecurityAuditEvent.of(
-                actor, "INVENTORY", "STOCK_TRANSFER_RECEIVED", "INVENTORY_POSITION", Long.toString(dest.id()), "SUCCESS",
-                "Received transfer stock at destination.",
-                Map.of("received", received.toPlainString(), "damaged", damaged.toPlainString(),
-                        "missing", missing.toPlainString(), "reference", reference)));
+            audit.publish(SecurityAuditEvent.of(
+                    actor, "INVENTORY", "STOCK_TRANSFER_RECEIVED", "INVENTORY_POSITION", Long.toString(dest.id()), "SUCCESS",
+                    "Received transfer stock at destination.",
+                    Map.of("received", received.toPlainString(), "damaged", damaged.toPlainString(),
+                            "missing", missing.toPlainString(), "reference", reference)));
 
-        return mutationResult(dest.id(), movementIds);
+            return mutationResult(dest.id(), movementIds);
+        });
     }
 
     @Override
@@ -541,16 +686,20 @@ class InventoryService implements InventoryStockService {
     }
 
     private void lockAndValidateActiveWarehouses(List<Long> warehouseIds) {
-        lockAndValidateWarehouses(warehouseIds, true);
+        requireWarehousesActive(lockWarehousesOnly(warehouseIds));
     }
 
-    private void lockAndValidateWarehouses(List<Long> warehouseIds, boolean requireActive) {
+    private List<InventoryRepository.WarehouseLockRow> lockWarehousesOnly(List<Long> warehouseIds) {
         List<Long> unique = warehouseIds.stream().distinct().sorted().toList();
         var locked = repository.lockWarehousesOrdered(unique);
         if (locked.size() != unique.size()) {
             throw invalid("Referenced warehouse does not exist.");
         }
-        if (requireActive && locked.stream().anyMatch(w -> !w.active())) {
+        return locked;
+    }
+
+    private static void requireWarehousesActive(List<InventoryRepository.WarehouseLockRow> locked) {
+        if (locked.stream().anyMatch(w -> !w.active())) {
             throw conflict("Warehouse is inactive.");
         }
     }
@@ -653,6 +802,140 @@ class InventoryService implements InventoryStockService {
             throw invalid("Actor identifier exceeds 160 characters.");
         }
         return trimmed;
+    }
+
+    private StockMutationResult executeIdempotentMutation(
+            String scope, String reqKey, String fingerprint, String actor, Supplier<StockMutationResult> work) {
+        if (reqKey == null) {
+            return work.get();
+        }
+        InventoryRepository.OperationRequestRow existing = reserveOrLockOperationKey(scope, reqKey, fingerprint, actor);
+        if (existing != null) {
+            if (!fingerprint.equals(existing.payloadSha256())) {
+                throw conflict("Idempotency key '" + reqKey + "' was already used with different stock parameters.");
+            }
+            if (existing.completedAt() == null || !StringUtils.hasText(existing.responsePayload())) {
+                throw conflict("Stock operation for idempotency key '" + reqKey + "' is currently in progress.");
+            }
+            try {
+                return json.readValue(existing.responsePayload(), StockMutationResult.class);
+            } catch (Exception error) {
+                throw new IllegalStateException("Failed to deserialize saved idempotent mutation response.", error);
+            }
+        }
+        StockMutationResult result = work.get();
+        try {
+            long positionId = result.position() != null ? result.position().id() : 0L;
+            repository.completeOperationKey(
+                    scope, reqKey, positionId > 0 ? positionId : null, json.writeValueAsString(result));
+        } catch (Exception error) {
+            throw new IllegalStateException("Failed to persist durable idempotency response snapshot.", error);
+        }
+        return result;
+    }
+
+    private InventoryPositionView executeIdempotentPosition(
+            String scope, String reqKey, String fingerprint, String actor, Supplier<InventoryPositionView> work) {
+        if (reqKey == null) {
+            return work.get();
+        }
+        InventoryRepository.OperationRequestRow existing = reserveOrLockOperationKey(scope, reqKey, fingerprint, actor);
+        if (existing != null) {
+            if (!fingerprint.equals(existing.payloadSha256())) {
+                throw conflict("Idempotency key '" + reqKey + "' was already used with different stock parameters.");
+            }
+            if (existing.completedAt() == null || !StringUtils.hasText(existing.responsePayload())) {
+                throw conflict("Stock operation for idempotency key '" + reqKey + "' is currently in progress.");
+            }
+            try {
+                return json.readValue(existing.responsePayload(), InventoryPositionView.class);
+            } catch (Exception error) {
+                throw new IllegalStateException("Failed to deserialize saved idempotent position response.", error);
+            }
+        }
+        InventoryPositionView result = work.get();
+        try {
+            repository.completeOperationKey(scope, reqKey, result.id(), json.writeValueAsString(result));
+        } catch (Exception error) {
+            throw new IllegalStateException("Failed to persist durable idempotency position snapshot.", error);
+        }
+        return result;
+    }
+
+    private InventoryRepository.OperationRequestRow reserveOrLockOperationKey(
+            String scope, String reqKey, String fingerprint, String actor) {
+        var existing = repository.lockOperationKey(scope, reqKey);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (repository.tryReserveOperationKey(scope, reqKey, fingerprint, actor)) {
+                return null;
+            }
+            var locked = repository.lockOperationKey(scope, reqKey);
+            if (locked.isPresent()) {
+                return locked.get();
+            }
+        }
+        throw conflict("Unable to acquire durable idempotency lock for key '" + reqKey + "'.");
+    }
+
+    private long recordMovementWithLedger(
+            long positionId,
+            String movementType,
+            BigDecimal quantityDelta,
+            String reference,
+            String actor,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            BigDecimal beforePhysical,
+            BigDecimal afterPhysical,
+            String reqKey) {
+        long moveId = repository.insertMovement(positionId, movementType, quantityDelta, reference, actor);
+        repository.updateMovementLedger(
+                moveId, sourceType, sourceId, reasonCode, beforePhysical, afterPhysical, reqKey);
+        return moveId;
+    }
+
+    private static String normalizeRequestKey(String rawKey) {
+        if (!StringUtils.hasText(rawKey)) {
+            return null;
+        }
+        String trimmed = rawKey.strip();
+        if (trimmed.length() > 128) {
+            throw invalid("Idempotency key must not exceed 128 characters.");
+        }
+        return trimmed;
+    }
+
+    private static String cleanLedgerToken(String raw, int maxLen, String field) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        String trimmed = raw.strip();
+        if (trimmed.length() > maxLen) {
+            throw invalid(field + " must not exceed " + maxLen + " characters.");
+        }
+        return trimmed;
+    }
+
+    private static String decKey(BigDecimal value) {
+        return value == null ? "0" : value.stripTrailingZeros().toPlainString();
+    }
+
+    private static String fingerprintParts(Object... parts) {
+        StringBuilder canonical = new StringBuilder();
+        for (Object part : parts) {
+            canonical.append(part == null ? "<NULL>" : part.toString()).append('\u001f');
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.toString().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable.", error);
+        }
     }
 
     private static ResponseStatusException invalid(String detail) {

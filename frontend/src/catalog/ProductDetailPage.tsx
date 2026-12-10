@@ -19,6 +19,7 @@ export default function ProductDetailPage() {
   const units = useResource<UnitDefinition[]>(canRead ? catalogApi + '/units' : null);
 
   const [name, setName] = useState<string>();
+  const [brand, setBrand] = useState<string>();
   const [categoryId, setCategoryId] = useState<string>();
   const [description, setDescription] = useState<string>();
   const [addingVariant, setAddingVariant] = useState(false);
@@ -35,6 +36,7 @@ export default function ProductDetailPage() {
 
   const p = product.value;
   const activeName = name ?? p.name;
+  const activeBrand = brand ?? (p.brand ?? '');
   const activeCategoryId = categoryId ?? String(p.categoryId);
   const activeDescription = description ?? (p.description ?? '');
 
@@ -48,10 +50,12 @@ export default function ProductDetailPage() {
         body: JSON.stringify({
           categoryId: Number(activeCategoryId),
           name: activeName.trim(),
+          brand: activeBrand.trim() || null,
           description: activeDescription.trim() || null,
         }),
       });
       setName(undefined);
+      setBrand(undefined);
       setCategoryId(undefined);
       setDescription(undefined);
       setBanner('Updated product details.');
@@ -82,15 +86,37 @@ export default function ProductDetailPage() {
     }
   }
 
+  async function toggleProductActive() {
+    setError(undefined);
+    setSaving(true);
+    try {
+      const action = p.active ? 'deactivate' : 'activate';
+      await request<ProductDetail>(`${catalogApi}/products/${p.id}/${action}`, token, {
+        method: 'POST',
+      });
+      setBanner(`${p.active ? 'Deactivated' : 'Activated'} product ${p.name}.`);
+      product.reload();
+    } catch (failure) {
+      setError(failure as Error);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <>
       <BackLink to="/catalog">Back to catalogue</BackLink>
       <PageHeading
         title={p.name}
-        description={`${p.categoryName} · Product #${p.id}`}
+        description={`${p.categoryName}${p.brand ? ` · ${p.brand}` : ''} · Product #${p.id}`}
         action={
           <div className="actions">
             <Status active={p.active} />
+            {canManage && p.lifecycleToggleSupported && (
+              <button type="button" className="button" disabled={saving} onClick={() => void toggleProductActive()}>
+                {p.active ? 'Deactivate product' : 'Activate product'}
+              </button>
+            )}
             {canManage && p.variants.length === 0 && (
               <button type="button" className="button danger" disabled={saving} onClick={removeProduct}>
                 <Trash2 size={16} aria-hidden="true" />
@@ -127,6 +153,10 @@ export default function ProductDetailPage() {
                 <span>Product name *</span>
                 <input value={activeName} onChange={(e) => setName(e.target.value)} required maxLength={160} />
               </label>
+              <label className="field">
+                <span>Brand</span>
+                <input value={activeBrand} onChange={(e) => setBrand(e.target.value)} maxLength={120} />
+              </label>
               <label className="field full">
                 <span>Description</span>
                 <textarea
@@ -149,6 +179,10 @@ export default function ProductDetailPage() {
             <div>
               <dt>Category</dt>
               <dd>{p.categoryName}</dd>
+            </div>
+            <div>
+              <dt>Brand</dt>
+              <dd>{p.brand ?? '—'}</dd>
             </div>
             <div>
               <dt>Description</dt>
@@ -407,6 +441,22 @@ function VariantCard({
     }
   }
 
+  async function toggleVariantActive() {
+    setError(undefined);
+    setSaving(true);
+    try {
+      const action = variant.active ? 'deactivate' : 'activate';
+      await request<VariantDetail>(`${catalogApi}/variants/${variant.id}/${action}`, token, {
+        method: 'POST',
+      });
+      onUpdated(`${variant.active ? 'Deactivated' : 'Activated'} variant ${variant.sku}.`);
+    } catch (failure) {
+      setError(failure as Error);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <article className="variant-card">
       <div className="panel-header">
@@ -427,6 +477,11 @@ function VariantCard({
               <button type="button" className="button" onClick={() => setEditingTech((v) => !v)}>
                 {editingTech ? 'Close profile' : 'Technical profile'}
               </button>
+              {variant.lifecycleToggleSupported && (
+                <button type="button" className="button" disabled={saving} onClick={() => void toggleVariantActive()}>
+                  {variant.active ? 'Deactivate' : 'Activate'}
+                </button>
+              )}
               {!variant.referencedByOperations && (
                 <button type="button" className="button danger" disabled={saving} onClick={deleteVariant}>
                   Delete

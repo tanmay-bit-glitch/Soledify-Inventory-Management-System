@@ -228,6 +228,8 @@ class Batch2CrossModuleMySqlIntegrationTest {
                 .param("whs", trackedWarehouses()).update();
         db.sql("DELETE FROM warehouse_activity WHERE warehouse_id IN (:whs)")
                 .param("whs", trackedWarehouses()).update();
+        db.sql("DELETE FROM stock_operation_requests WHERE actor LIKE :pat")
+                .param("pat", "b2-%-" + tag).update();
         db.sql("DELETE FROM audit_logs WHERE warehouse_id IN (:whs) OR actor_subject LIKE :pat OR detail LIKE :dPat")
                 .param("whs", trackedWarehouses()).param("pat", "b2-%-" + tag).param("dPat", "%" + tag + "%").update();
         db.sql("DELETE FROM product_variants WHERE product_id = :p").param("p", productId).update();

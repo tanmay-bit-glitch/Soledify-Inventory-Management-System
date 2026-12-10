@@ -60,6 +60,8 @@ class InventoryMySqlIntegrationTest {
     private long productId;
     private long eachVariantId;
     private long cableVariantId;
+    private long v17VariantId;
+    private long adjVariantId;
 
     @BeforeAll
     void setUpFixtures() {
@@ -88,6 +90,8 @@ class InventoryMySqlIntegrationTest {
 
         eachVariantId = insertVariant(productId, "INVIT-EACH-" + tag, "each");
         cableVariantId = insertVariant(productId, "INVIT-CABLE-" + tag, "m");
+        v17VariantId = insertVariant(productId, "INVIT-V17-" + tag, "m");
+        adjVariantId = insertVariant(productId, "INVIT-ADJ-" + tag, "m");
     }
 
     @AfterAll
@@ -96,7 +100,10 @@ class InventoryMySqlIntegrationTest {
             return;
         }
         List<Long> whIds = List.of(warehouseId, destWarehouseId);
-        List<Long> varIds = List.of(eachVariantId, cableVariantId);
+        List<Long> varIds = List.of(eachVariantId, cableVariantId, v17VariantId, adjVariantId);
+        db.sql("DELETE FROM stock_operation_requests WHERE request_key LIKE :rk")
+                .param("rk", "%" + tag + "%")
+                .update();
         db.sql("DELETE FROM warehouse_stock_movements WHERE position_id IN "
                         + "(SELECT id FROM warehouse_inventory_positions WHERE warehouse_id IN (:whs) OR variant_id IN (:vars))")
                 .param("whs", whIds)
@@ -247,6 +254,185 @@ class InventoryMySqlIntegrationTest {
         var finalPos = inventoryRepository.findPositionView(before.position().id(), false).orElseThrow();
         assertEquals(0, new BigDecimal("1.000").compareTo(finalPos.available()));
         assertTrue(finalPos.physical().compareTo(finalPos.unavailable().add(finalPos.reserved())) >= 0);
+    }
+
+    @Test
+    void v17DurableIdempotencyReplaysConflictsFreesOnRollbackAndSerializesConcurrency() throws Exception {
+        String seedKey = "IT-V17-SEED-" + tag;
+        var seeded = stockService.receiveStock(new ReceiptCommand(
+                warehouseId, binId, v17VariantId,
+                new BigDecimal("25.000"), BigDecimal.ZERO,
+                MovementType.RECEIPT, BigDecimal.ZERO, BigDecimal.ZERO,
+                "IT-V17-RCV-" + tag, "usr-v17", "GRN", "GRN-V17", null, seedKey));
+        BigDecimal startPhys = seeded.position().physical();
+
+        // Replay exact same receipt key across fresh transaction -> identical result, no double increment
+        var replayedSeed = stockService.receiveStock(new ReceiptCommand(
+                warehouseId, binId, v17VariantId,
+                new BigDecimal("25"), BigDecimal.ZERO,
+                MovementType.RECEIPT, BigDecimal.ZERO, BigDecimal.ZERO,
+                "IT-V17-RCV-" + tag, "usr-v17", "GRN", "GRN-V17", null, seedKey));
+        assertEquals(seeded.movements().getFirst().id(), replayedSeed.movements().getFirst().id());
+        var afterReplay = inventoryRepository.findPositionView(seeded.position().id(), false).orElseThrow();
+        assertEquals(0, startPhys.compareTo(afterReplay.physical()));
+
+        // Verify V17 ledger columns persisted on movement row
+        var mv = seeded.movements().getFirst();
+        assertEquals("GRN", mv.sourceType());
+        assertEquals("GRN-V17", mv.sourceId());
+        assertEquals(seedKey, mv.requestKey());
+        assertNotNull(mv.beforePhysical());
+        assertNotNull(mv.afterPhysical());
+        assertEquals(0, mv.afterPhysical().subtract(mv.beforePhysical()).compareTo(new BigDecimal("25.000")));
+
+        // Conflicting payload on same key -> 409 Conflict
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> stockService.receiveStock(new ReceiptCommand(
+                        warehouseId, binId, v17VariantId,
+                        new BigDecimal("30.000"), BigDecimal.ZERO,
+                        MovementType.RECEIPT, BigDecimal.ZERO, BigDecimal.ZERO,
+                        "IT-V17-RCV-" + tag, "usr-v17", "GRN", "GRN-V17", null, seedKey)))
+                .getStatusCode());
+
+        // Real Spring @Transactional failure (409 insufficient stock) + outer TX rollback free keys atomically for clean retry
+        String retryKey = "IT-V17-RETRY-" + tag;
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> stockService.issueStock(new IssueCommand(
+                        warehouseId, binId, v17VariantId, new BigDecimal("999.000"),
+                        MovementType.SALE, "IT-V17-OVER-" + tag, "usr-v17", "SALES_ORDER", "SO-V17", null, retryKey)))
+                .getStatusCode());
+        long leakedFromSpringTx = db.sql("SELECT COUNT(*) FROM stock_operation_requests WHERE request_key = :k")
+                .param("k", retryKey).query(Long.class).single();
+        assertEquals(0L, leakedFromSpringTx);
+
+        var failingRepo = new InventoryRepository(db) {
+            @Override
+            long insertMovement(long positionId, String type, BigDecimal quantityDelta, String reference, String actor) {
+                throw new DataRetrievalFailureException("Simulated movement failure before idempotent commit");
+            }
+        };
+        var failingService = new InventoryService(failingRepo, auditPublisher);
+        TransactionTemplate outerTx = new TransactionTemplate(txManager);
+        assertThrows(DataAccessException.class, () -> outerTx.executeWithoutResult(status ->
+                failingService.issueStock(new IssueCommand(
+                        warehouseId, binId, v17VariantId, new BigDecimal("5.000"),
+                        MovementType.SALE, "IT-V17-FAIL-" + tag, "usr-v17", "SALES_ORDER", "SO-V17", null, retryKey))));
+        long leakedKeys = db.sql("SELECT COUNT(*) FROM stock_operation_requests WHERE request_key = :k")
+                .param("k", retryKey).query(Long.class).single();
+        assertEquals(0L, leakedKeys);
+
+        var recovered = stockService.issueStock(new IssueCommand(
+                warehouseId, binId, v17VariantId, new BigDecimal("5.000"),
+                MovementType.SALE, "IT-V17-FAIL-" + tag, "usr-v17", "SALES_ORDER", "SO-V17", null, retryKey));
+        assertEquals(0, startPhys.subtract(new BigDecimal("5.000")).compareTo(recovered.position().physical()));
+        assertEquals(0, startPhys.compareTo(recovered.movements().getFirst().beforePhysical()));
+        assertEquals(0, startPhys.subtract(new BigDecimal("5.000")).compareTo(recovered.movements().getFirst().afterPhysical()));
+
+        // Concurrent duplicate key executions apply stock change exactly once
+        String concKey = "IT-V17-CONC-" + tag;
+        int threads = 3;
+        var gate = new CountDownLatch(1);
+        var statuses = new CopyOnWriteArrayList<Integer>();
+        var moveIds = new CopyOnWriteArrayList<Long>();
+        var futures = new java.util.ArrayList<java.util.concurrent.Future<?>>(threads);
+        var pool = Executors.newFixedThreadPool(threads);
+        try {
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    gate.await(5, TimeUnit.SECONDS);
+                    try {
+                        var res = stockService.issueStock(new IssueCommand(
+                                warehouseId, binId, v17VariantId, new BigDecimal("3.000"),
+                                MovementType.SALE, "IT-V17-CONC-" + tag, "usr-v17",
+                                "SALES_ORDER", "SO-CONC", null, concKey));
+                        statuses.add(200);
+                        moveIds.add(res.movements().getFirst().id());
+                    } catch (ResponseStatusException ex) {
+                        statuses.add(ex.getStatusCode().value());
+                    }
+                    return null;
+                }));
+            }
+            gate.countDown();
+            pool.shutdown();
+            assertTrue(pool.awaitTermination(20, TimeUnit.SECONDS));
+            for (var f : futures) {
+                f.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(threads, statuses.stream().filter(s -> s == 200).count(), "All identical retries should replay 200: " + statuses);
+        assertEquals(1, moveIds.stream().distinct().count(), "All identical concurrent retries must share single movement ID");
+        var finalConcPos = inventoryRepository.findPositionView(seeded.position().id(), false).orElseThrow();
+        assertEquals(0, startPhys.subtract(new BigDecimal("8.000")).compareTo(finalConcPos.physical()));
+    }
+
+    @Test
+    void adjustStockEnforcesPositiveNegativeUnavailableBoundsAndDurableIdempotencyOnMySql() {
+        // Negative adjustment against missing position fails cleanly without leaking idempotency key
+        String missingKey = "IT-ADJ-MISS-" + tag;
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> stockService.adjustStock(new AdjustCommand(
+                        warehouseId, binId, adjVariantId, new BigDecimal("-1.000"), false,
+                        "IT-ADJ-MISS-" + tag, "usr-adj", "ADJUSTMENT", "ADJ-0", "SHRINKAGE", missingKey)))
+                .getStatusCode());
+        assertEquals(0L, db.sql("SELECT COUNT(*) FROM stock_operation_requests WHERE request_key = :k")
+                .param("k", missingKey).query(Long.class).single());
+
+        // Positive adjustment auto-creates position and persists reasonCode + before/after balances
+        String addKey = "IT-ADJ-ADD-" + tag;
+        var added = stockService.adjustStock(new AdjustCommand(
+                warehouseId, binId, adjVariantId, new BigDecimal("10.000"), false,
+                "IT-ADJ-ADD-" + tag, "usr-adj", "ADJUSTMENT", "ADJ-1", "CYCLE_COUNT", addKey));
+        assertEquals(0, new BigDecimal("10.000").compareTo(added.position().physical()));
+        assertEquals("ADJUSTMENT_IN", added.movements().getFirst().movementType());
+        assertEquals("CYCLE_COUNT", added.movements().getFirst().reasonCode());
+        assertEquals(0, BigDecimal.ZERO.compareTo(added.movements().getFirst().beforePhysical()));
+        assertEquals(0, new BigDecimal("10.000").compareTo(added.movements().getFirst().afterPhysical()));
+
+        // Same key replays without doubling stock; conflicting payload returns 409
+        var replayed = stockService.adjustStock(new AdjustCommand(
+                warehouseId, binId, adjVariantId, new BigDecimal("10"), false,
+                "IT-ADJ-ADD-" + tag, "usr-adj", "ADJUSTMENT", "ADJ-1", "CYCLE_COUNT", addKey));
+        assertEquals(added.movements().getFirst().id(), replayed.movements().getFirst().id());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> stockService.adjustStock(new AdjustCommand(
+                        warehouseId, binId, adjVariantId, new BigDecimal("11.000"), false,
+                        "IT-ADJ-ADD-" + tag, "usr-adj", "ADJUSTMENT", "ADJ-1", "CYCLE_COUNT", addKey)))
+                .getStatusCode());
+
+        // Quarantine/unavailable adjustment (+4 then -1.5 -> physical 12.5, unavailable 2.5, available 10.0)
+        stockService.adjustStock(new AdjustCommand(
+                warehouseId, binId, adjVariantId, new BigDecimal("4.000"), true,
+                "IT-ADJ-Q1-" + tag, "usr-adj", "ADJUSTMENT", "ADJ-2", "DAMAGE_QUARANTINE", "IT-ADJ-Q1-" + tag));
+        var afterQuar = stockService.adjustStock(new AdjustCommand(
+                warehouseId, binId, adjVariantId, new BigDecimal("-1.500"), true,
+                "IT-ADJ-Q2-" + tag, "usr-adj", "ADJUSTMENT", "ADJ-3", "QUARANTINE_RELEASE", "IT-ADJ-Q2-" + tag));
+        assertEquals(0, new BigDecimal("12.500").compareTo(afterQuar.position().physical()));
+        assertEquals(0, new BigDecimal("2.500").compareTo(afterQuar.position().unavailable()));
+        assertEquals(0, new BigDecimal("10.000").compareTo(afterQuar.position().available()));
+
+        // Physical decrease violating available floor (10.0 available vs -11.0 delta) -> 409 & key freed
+        String overKey = "IT-ADJ-OVER-" + tag;
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> stockService.adjustStock(new AdjustCommand(
+                        warehouseId, binId, adjVariantId, new BigDecimal("-11.000"), false,
+                        "IT-ADJ-OVER-" + tag, "usr-adj", "ADJUSTMENT", "ADJ-4", "SHRINKAGE", overKey)))
+                .getStatusCode());
+        assertEquals(0L, db.sql("SELECT COUNT(*) FROM stock_operation_requests WHERE request_key = :k")
+                .param("k", overKey).query(Long.class).single());
+
+        // Valid physical decrease (-2.500) succeeds with ADJUSTMENT_OUT ledger
+        var reduced = stockService.adjustStock(new AdjustCommand(
+                warehouseId, binId, adjVariantId, new BigDecimal("-2.500"), false,
+                "IT-ADJ-SUB-" + tag, "usr-adj", "ADJUSTMENT", "ADJ-5", "SHRINKAGE", overKey));
+        assertEquals(0, new BigDecimal("10.000").compareTo(reduced.position().physical()));
+        assertEquals(0, new BigDecimal("7.500").compareTo(reduced.position().available()));
+        assertEquals("ADJUSTMENT_OUT", reduced.movements().getFirst().movementType());
+        assertEquals("SHRINKAGE", reduced.movements().getFirst().reasonCode());
+        assertEquals(0, new BigDecimal("12.500").compareTo(reduced.movements().getFirst().beforePhysical()));
+        assertEquals(0, new BigDecimal("10.000").compareTo(reduced.movements().getFirst().afterPhysical()));
     }
 
     private long insertWarehouse(String code, String name) {

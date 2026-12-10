@@ -64,4 +64,10 @@ export type StockMovement = {
   reference: string;
   actor: string;
   occurredAt: string;
+  sourceType?: string | null;
+  sourceId?: string | null;
+  reasonCode?: string | null;
+  beforePhysical?: number | null;
+  afterPhysical?: number | null;
+  requestKey?: string | null;
 };

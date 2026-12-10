@@ -128,17 +128,24 @@ class CatalogApiTests(unittest.TestCase):
         self.assertEqual(st_c_up, 200, cat_up)
         self.assertEqual(cat_up["name"], f"Solar Array {self.tag}")
 
-        # Product create, invalid category -> 400, duplicate in category -> 409, category delete blocked -> 409
+        # Product create with optional brand, invalid category -> 400, duplicate -> 409, category delete blocked -> 409
         self.assertEqual(
             http_call("POST", "/api/catalog/products", {"categoryId": 9999999, "name": "Bad"}, bearer=self.manager)[0],
             400,
         )
         st_p1, prod1 = http_call(
             "POST", "/api/catalog/products",
-            {"categoryId": cat1["id"], "name": f"Module 550W {self.tag}", "description": "Mono half-cut"},
+            {
+                "categoryId": cat1["id"],
+                "name": f"Module 550W {self.tag}",
+                "brand": "Longi Solar",
+                "description": "Mono half-cut",
+            },
             bearer=self.manager,
         )
         self.assertEqual(st_p1, 201, prod1)
+        self.assertEqual(prod1["brand"], "Longi Solar")
+        self.assertTrue(prod1["lifecycleToggleSupported"])
         self.prod_ids.append(prod1["id"])
         self.assertEqual(
             http_call(
@@ -178,19 +185,59 @@ class CatalogApiTests(unittest.TestCase):
         # Product delete blocked while variant exists -> 409
         self.assertEqual(http_call("DELETE", f"/api/catalog/products/{prod1['id']}", bearer=self.manager)[0], 409)
 
-        # Search by SKU finds product & variant; ?active=false & deactivate return honest 501 (not fake empty list)
+        # Search by SKU finds product & variant; V16 soft lifecycle activate/deactivate & ?active=false filters work
         st_ps, p_search = http_call(
             "GET", f"/api/catalog/products?search={self.tag}-1&categoryId={cat1['id']}", bearer=self.reader
         )
         self.assertEqual(st_ps, 200)
         self.assertEqual(p_search["total"], 1)
-        self.assertEqual(http_call("GET", "/api/catalog/categories?active=false", bearer=self.reader)[0], 501)
-        self.assertEqual(http_call("GET", "/api/catalog/products?active=false", bearer=self.reader)[0], 501)
-        self.assertEqual(http_call("GET", "/api/catalog/variants?active=false", bearer=self.reader)[0], 501)
-        self.assertEqual(
-            http_call("POST", f"/api/catalog/products/{prod1['id']}/deactivate", bearer=self.manager)[0],
-            501,
+
+        st_deact_p, prod_off = http_call(
+            "POST", f"/api/catalog/products/{prod1['id']}/deactivate", bearer=self.manager
         )
+        self.assertEqual(st_deact_p, 200, prod_off)
+        self.assertFalse(prod_off["active"])
+        self.assertFalse(prod_off["variants"][0]["active"])
+
+        st_inactive_p, inact_prods = http_call(
+            "GET", f"/api/catalog/products?search={self.tag}&active=false", bearer=self.reader
+        )
+        self.assertEqual(st_inactive_p, 200)
+        self.assertEqual(inact_prods["total"], 1)
+
+        st_inactive_v, inact_vars = http_call(
+            "GET", f"/api/catalog/variants?search={self.tag}&active=false", bearer=self.reader
+        )
+        self.assertEqual(st_inactive_v, 200)
+        self.assertEqual(inact_vars["total"], 1)
+
+        # Deactivating parent category blocks reactivating child product (409) until category is activated again
+        st_deact_c, cat_off = http_call(
+            "POST", f"/api/catalog/categories/{cat1['id']}/deactivate", bearer=self.manager
+        )
+        self.assertEqual(st_deact_c, 200, cat_off)
+        self.assertFalse(cat_off["active"])
+        self.assertEqual(
+            http_call("GET", f"/api/catalog/categories?search={self.tag}&active=false", bearer=self.reader)[1]["total"],
+            1,
+        )
+        self.assertEqual(
+            http_call("POST", f"/api/catalog/products/{prod1['id']}/activate", bearer=self.manager)[0],
+            409,
+        )
+        self.assertEqual(
+            http_call("POST", f"/api/catalog/categories/{cat1['id']}/activate", bearer=self.manager)[0],
+            200,
+        )
+        self.assertEqual(
+            http_call("POST", f"/api/catalog/products/{prod1['id']}/activate", bearer=self.manager)[0],
+            200,
+        )
+        st_act_v, var_on = http_call(
+            "POST", f"/api/catalog/variants/{var1['id']}/activate", bearer=self.manager
+        )
+        self.assertEqual(st_act_v, 200, var_on)
+        self.assertTrue(var_on["active"])
 
     def test_02_profiles_cost_redaction_and_operational_reference_protection(self):
         _, cat = http_call("POST", "/api/catalog/categories", {"name": f"RefCat {self.tag}"}, bearer=self.manager)
@@ -281,6 +328,76 @@ class CatalogApiTests(unittest.TestCase):
             f"SELECT v.sku FROM warehouse_inventory_positions wip JOIN product_variants v ON v.id = wip.variant_id WHERE wip.warehouse_id = {wh_id};"
         )
         self.assertEqual(resolved_sku, f"INV-{self.tag}-REV2")
+
+        # Deactivating referenced variant preserves historical balance & SKU resolution
+        st_voff, v_off = http_call("POST", f"/api/catalog/variants/{vid}/deactivate", bearer=self.manager)
+        self.assertEqual(st_voff, 200, v_off)
+        self.assertFalse(v_off["active"])
+        resolved_after_off = mysql_exec(
+            f"SELECT v.sku FROM warehouse_inventory_positions wip JOIN product_variants v ON v.id = wip.variant_id WHERE wip.warehouse_id = {wh_id};"
+        )
+        self.assertEqual(resolved_after_off, f"INV-{self.tag}-REV2")
+
+        # Verify deactivated SKU is hidden from new M2/M3 selectors and rejected (409) on new BOM / PO / Quotation / Sales Order
+        cross_tok = dev_token(
+            [
+                "catalog.read", "catalog.manage", "warehouse.read", "warehouse.all",
+                "purchase_order.read", "purchase_order.manage",
+                "quotation.read", "quotation.manage",
+                "sales_order.read", "sales_order.manage",
+                "project.read", "project.manage", "project.all", "bom.manage",
+            ],
+            subject="cat-cross-checker",
+        )
+        self.assertEqual(http_call("GET", f"/api/purchase-orders/variants?search=INV-{self.tag}", bearer=cross_tok)[1], [])
+        self.assertEqual(http_call("GET", f"/api/quotations/variants?search=INV-{self.tag}", bearer=cross_tok)[1], [])
+        sup_id = mysql_exec("SELECT id FROM suppliers WHERE status='ACTIVE' LIMIT 1;")
+        cust_id = mysql_exec("SELECT id FROM customers WHERE status='ACTIVE' LIMIT 1;")
+        proj_id = mysql_exec("SELECT id FROM projects LIMIT 1;")
+        if sup_id:
+            self.assertEqual(
+                http_call(
+                    "POST", "/api/purchase-orders",
+                    {"supplierId": int(sup_id), "warehouseId": wh_id, "items": [{"variantId": vid, "quantity": 1, "unitPrice": 100.0}]},
+                    bearer=cross_tok,
+                )[0],
+                409,
+            )
+        if cust_id:
+            self.assertEqual(
+                http_call(
+                    "POST", "/api/quotations",
+                    {
+                        "customerId": int(cust_id),
+                        "warehouseId": wh_id,
+                        "validUntil": "2027-01-15",
+                        "items": [{"variantId": vid, "quantity": 1, "unitPrice": 100.0, "discountPercent": 0, "taxPercent": 0}],
+                    },
+                    bearer=cross_tok,
+                )[0],
+                409,
+            )
+            self.assertEqual(
+                http_call(
+                    "POST", "/api/sales-orders",
+                    {"customerId": int(cust_id), "warehouseId": wh_id, "orderDate": "2026-12-10", "items": [{"variantId": vid, "quantity": 1, "unitPrice": 100.0, "discountPercent": 0, "taxPercent": 0}]},
+                    bearer=cross_tok,
+                )[0],
+                409,
+            )
+        if proj_id:
+            self.assertEqual(
+                http_call("GET", f"/api/projects/{proj_id}/bom/materials?search=INV-{self.tag}", bearer=cross_tok)[1]["total"],
+                0,
+            )
+            self.assertEqual(
+                http_call(
+                    "POST", f"/api/projects/{proj_id}/bom",
+                    {"variantId": vid, "required": 1, "requiredBy": "2026-12-31", "critical": False},
+                    bearer=cross_tok,
+                )[0],
+                409,
+            )
 
 
 if __name__ == "__main__":

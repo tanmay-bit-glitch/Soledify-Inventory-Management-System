@@ -1,8 +1,7 @@
 # Member 1 — Phase 2 Product & Material Catalogue Implementation
 
-**Branch:** `feature/core-inventory`  
-**Status:** Phase 2 Schema-Compatible Runtime & UI Implemented; Additive Lifecycle Column Migration (`active` / `brand`) Planned as `V16` (Not Created)  
-*(Historical verification note: verified before M1/M2 `V12 -> V13` renumbering against the then-current isolated schema; combined migration verification awaits integrated M2 `V12` + M1 `V13`.)*
+**Branch:** `feature/core-inventory`
+**Status:** Complete & Verified (including Additive `V16__catalog_lifecycle.sql` Soft-Deactivation Lifecycle, Product `brand`, Active-SKU Downstream Guards across M2/M3, and Catalogue UI Toggles/Filters)
 
 ---
 
@@ -39,25 +38,27 @@ Inspecting `V1`, `V2`, `V6`, `V10`, `R__sample_*`, and existing Member 3 Java se
 | Endpoint | Required Authority | Purpose & Key Status Codes |
 | :--- | :--- | :--- |
 | `GET /api/catalog/units` | `catalog.read` \| `catalog.manage` | `200`: Controlled UoM list (`UnitRules`). |
-| `GET /api/catalog/categories` | `catalog.read` \| `catalog.manage` | `200`: Paginated categories (`?search=&page=&size=`) with `productCount`; `501` if `?active=false`. |
+| `GET /api/catalog/categories` | `catalog.read` \| `catalog.manage` | `200`: Paginated categories (`?search=&active=&page=&size=`) with `productCount` and `active` state (`true`/`false`). |
 | `GET /api/catalog/categories/{id}` | `catalog.read` \| `catalog.manage` | `200` / `404`. |
 | `POST /api/catalog/categories` | `catalog.manage` | `201` + `Location` / `400` / `409` duplicate name. |
 | `PUT /api/catalog/categories/{id}` | `catalog.manage` | `200` / `400` / `404` / `409` duplicate name. |
 | `DELETE /api/catalog/categories/{id}` | `catalog.manage` | `204` if unreferenced / `404` / `409` if referenced by products. |
-| `GET /api/catalog/products` | `catalog.read` \| `catalog.manage` | `200`: Paginated products searchable by name/description/category/SKU; filters `categoryId`; sorts `name`, `name_desc`, `category`, `newest`; `501` if `?active=false`. |
-| `GET /api/catalog/products/{id}` | `catalog.read` \| `catalog.manage` | `200`: Product detail + all variants (redacting `unitPrice`/`currency` unless `inventory.cost.read`) / `404`. |
-| `POST /api/catalog/products` | `catalog.manage` | `201` / `400` unknown category or blank name / `409` duplicate name in category. |
-| `PUT /api/catalog/products/{id}` | `catalog.manage` | `200` / `400` / `404` / `409`. |
+| `POST /api/catalog/categories/{id}/{deactivate\|activate}` | `catalog.manage` | `200`: Deactivating cascades to child products & variants (`CATEGORY_DEACTIVATED`); activating enables category (`CATEGORY_ACTIVATED`). |
+| `GET /api/catalog/products` | `catalog.read` \| `catalog.manage` | `200`: Paginated products searchable by name/`brand`/description/category/SKU; filters `categoryId`, `active`; sorts `name`, `name_desc`, `category`, `newest`. |
+| `GET /api/catalog/products/{id}` | `catalog.read` \| `catalog.manage` | `200`: Product detail (including `brand` & `active`) + all variants (redacting `unitPrice`/`currency` unless `inventory.cost.read`) / `404`. |
+| `POST /api/catalog/products` | `catalog.manage` | `201` / `400` unknown category or blank name / `409` duplicate name or deactivated parent category. |
+| `PUT /api/catalog/products/{id}` | `catalog.manage` | `200` / `400` / `404` / `409` duplicate or deactivated target category. |
 | `DELETE /api/catalog/products/{id}` | `catalog.manage` | `204` if no variants / `409` if variants exist. |
-| `GET /api/catalog/variants` | `catalog.read` \| `catalog.manage` | `200`: Flat paginated SKU explorer (`?search=&categoryId=&unit=&family=`); `501` if `?active=false`. |
+| `POST /api/catalog/products/{id}/{deactivate\|activate}` | `catalog.manage` | `200` / `409` if activating under an inactive category; deactivating cascades to child variants (`PRODUCT_DEACTIVATED`). |
+| `GET /api/catalog/variants` | `catalog.read` \| `catalog.manage` | `200`: Flat paginated SKU explorer (`?search=&categoryId=&unit=&family=&active=`). |
 | `GET /api/catalog/variants/{variantId}` | `catalog.read` \| `catalog.manage` | `200` (with cost gating) / `404`. |
 | `GET /api/catalog/products/{id}/variants` | `catalog.read` \| `catalog.manage` | `200` / `404`. |
-| `POST /api/catalog/products/{id}/variants` | `catalog.manage` | `201`: Normalizes uppercase SKU, validates UoM & options / `400` / `404` / `409` duplicate SKU or option tuple. |
+| `POST /api/catalog/products/{id}/variants` | `catalog.manage` | `201`: Normalizes uppercase SKU, validates UoM & options / `400` / `404` / `409` duplicate SKU, option tuple, or deactivated parent product. |
 | `PUT /api/catalog/variants/{variantId}` | `catalog.manage` | `200`: Preserves `product_variants.id` / `409` on SKU conflict or unit change when operationally referenced. |
 | `DELETE /api/catalog/variants/{variantId}` | `catalog.manage` | `204` only if zero operational references / `409` citing referencing tables. |
 | `PUT /api/catalog/variants/{variantId}/bom-profile` | `catalog.manage` | `200`: Upserts `bom_material_profiles` (`V6`). |
 | `PUT /api/catalog/variants/{variantId}/technical-profile` | `catalog.manage` | `200`: Upserts `product_technical_profiles` (`V10` `PV_MODULE`/`INVERTER`/`DC_CABLE` & price/currency constraints). |
-| `POST /api/catalog/{categories\|products\|variants}/{id}/{deactivate\|activate}` | `catalog.manage` | `501 Not Implemented`: Honest boundary until additive `active` column migration is approved. |
+| `POST /api/catalog/variants/{variantId}/{deactivate\|activate}` | `catalog.manage` | `200`: Soft-deactivates/reactivates variant preserving `id` & historical references; `409` if activating when parent product or category is inactive. |
 
 ---
 
@@ -67,7 +68,9 @@ Inspecting `V1`, `V2`, `V6`, `V10`, `R__sample_*`, and existing Member 3 Java se
 - **Category & Product Names:** Required, trimmed, case-insensitively unique (`categories.name` globally, `products.name` within `category_id`).
 - **UoM Consistency:** `inventoryUnit` validated via `UnitRules.normalizeAndValidate`; changing unit on a variant referenced by `warehouse_inventory_positions`, `project_bom`, `product_recommendation_reviews`, `material_supplier_lead_times`, or legacy `inventory` returns `409 Conflict`.
 - **RBAC & Cost Privacy:** Server-side checks require `catalog.read` or `catalog.manage` on `GET`, and `catalog.manage` on all mutations (`403` otherwise); `unitPrice` and `currency` are omitted (`null`, `costRedacted: true`) unless caller holds `inventory.cost.read`. Note: `catalog.read`, `catalog.manage`, and `inventory.cost.read` permission seeding is planned for coordinated `V14` (not created yet; `DEC-02`, `DEC-04`).
-- **Audit Events Published:** `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_DELETED`, `PRODUCT_CREATED`, `PRODUCT_UPDATED`, `PRODUCT_DELETED`, `VARIANT_CREATED`, `VARIANT_UPDATED`, `VARIANT_DELETED`, `BOM_PROFILE_UPDATED`, `TECHNICAL_PROFILE_UPDATED` via `AuditEventPublisher`.
+- **Audit Events Published:** `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_DELETED`, `CATEGORY_ACTIVATED`, `CATEGORY_DEACTIVATED`, `PRODUCT_CREATED`, `PRODUCT_UPDATED`, `PRODUCT_DELETED`, `PRODUCT_ACTIVATED`, `PRODUCT_DEACTIVATED`, `VARIANT_CREATED`, `VARIANT_UPDATED`, `VARIANT_DELETED`, `VARIANT_ACTIVATED`, `VARIANT_DEACTIVATED`, `BOM_PROFILE_UPDATED`, `TECHNICAL_PROFILE_UPDATED` via `AuditEventPublisher`.
+- **Downstream Active-SKU Enforcement (V16 M2/M3 Compatibility):**
+  - M3 [BomController.java](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/backend/src/main/java/com/soledify/project/BomController.java) (`/materials` + `insert`) and [ProductRecommendations.java](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/backend/src/main/java/com/soledify/project/ProductRecommendations.java) (`matches`), plus M2 [PurchaseOrderService.java](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/backend/src/main/java/com/soledify/purchase/PurchaseOrderService.java), [QuotationService.java](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/backend/src/main/java/com/soledify/sales/QuotationService.java), and [SalesOrderService.java](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/backend/src/main/java/com/soledify/sales/SalesOrderService.java) hide deactivated variants from new-selection selectors and reject deactivated SKUs (`409 Conflict`) on new BOM/PO/Quotation/SalesOrder writes, while keeping historical positions, stock movements, and existing order/BOM fulfillments intact.
 
 ---
 
@@ -75,13 +78,12 @@ Inspecting `V1`, `V2`, `V6`, `V10`, `R__sample_*`, and existing Member 3 Java se
 
 | Suite / Check | Environment | Result | Notes |
 | :--- | :--- | :--- | :--- |
-| Backend JUnit (`mvn -o test package`) | Offline unit suite | **29 passed, 0 failed, 0 skipped** | [CatalogTest.java](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/backend/src/test/java/com/soledify/catalog/CatalogTest.java) (`5`), `AuthAndRbacTest` (`8`), `WarehouseSecurityMultiIssuerTest` (`2`), M3 (`BomCsvTest`, `CompatibilityRulesTest`, `ForecastRulesTest`, `ReadinessMathTest`, `WarehouseRulesTest` = `14`). |
-| Frontend checks (`typecheck`, `lint`, `vite build`) | Local Node toolchain | **Passed (exit code 0)** | Clean TypeScript, ESLint, and Vite production bundle (`433.00 kB`). |
-| [test_catalog_api.py](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/scripts/test_catalog_api.py) | Isolated `soledify_auth_test` (`127.0.0.1:3307`) | **2/2 suites OK** | Covers `401`/`403`/`400`/`409`/`501`, CRUD, SKU search, `?active=false` (`501`), `V10` profile & `inventory.cost.read` redaction, operational `warehouse_inventory_positions` FK protection, `product_variants.id` preservation & M3 SQL join verification. |
-| [test_auth_rbac_api.py](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/scripts/test_auth_rbac_api.py) | Isolated `soledify_auth_test` (`127.0.0.1:3307`) | **3/3 suites OK (`3.430s`)** | Re-verified Phase 1 auth/RBAC & concurrent `SUPER_ADMIN` protections alongside catalogue runtime. |
-| Playwright [catalog.spec.ts](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/frontend/tests/catalog.spec.ts) | Isolated Vite (`15196`) + API (`18096`) + `soledify_auth_test` | **2 passed (`7.3s`)** | Covers role nav hiding, read-only vs manager permissions, category/product/variant CRUD, variant ID preservation on edit, SKU search, `390px` viewport, and cleanup. |
-
-*Note on combined M1+M2+M3 regression:* Combined fresh-install and upgrade migration verification across M2 `V12__supplier_management.sql` (`checksum: -742688077`) + M1 `V13__core_identity_rbac.sql` + planned `V14+` remains pending integration (`GATE-06`); prior isolated DB runs used the pre-coordination M1-as-`V12` sequence and are not proof of the coordinated `V12 -> V13` order.
+| Offline Backend JUnit (`mvn -o test`) | Local unit suite (`ByteBuddy` agent) | **75 run, 59 passed, 16 skipped (`0` failures)** | Includes `CatalogTest` (`5/5` covering `V16` cascade, `409` inactive-parent reactivation/creation blocks, filters, cost gating, RBAC). `16` skipped are `SOLEDIFY_MYSQL_IT=true` integration tests. |
+| Real MySQL Integration (`run_mysql_it.py`) | Isolated `soledify_auth_test` (`127.0.0.1:3307`) | **16/16 passed (`0` failures)** | `InventoryMySqlIntegrationTest` (`4/4`), `Phase4M3MySqlIntegrationTest` (`5/5`), `Batch2CrossModuleMySqlIntegrationTest` (`7/7`). |
+| Frontend checks (`typecheck`, `eslint`, `vite build`) | Local Node toolchain | **Passed (exit code 0)** | Clean TypeScript, ESLint, and Vite production bundle (`dist/assets/index-CHC-lSQy.js 585.15 kB`). |
+| [test_catalog_api.py](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/scripts/test_catalog_api.py) | Isolated `soledify_auth_test` (`127.0.0.1:3307`) | **2/2 passed (`2.143s`)** | Verifies `401`/`403`/`400`/`409`, `brand`, `POST /deactivate` & `/activate`, `?active=false`, cascade parent-inactive `409`, historical `warehouse_inventory_positions` preservation, and `409` rejection across M2 PO/Quotation/SalesOrder & M3 BOM. |
+| All `15` Python API suites (`verify_batch2_e2e.py`) | Fresh & Upgrade (`V1`–`V21`) on `3307` | **46 total, 45 passed, 1 skipped (`Failed suites: []`)** | Fresh & upgrade `V1`–`V21` (`27` entries each); single skip is `SOLEDIFY_TEST_DB_SOCKET` Windows skip in `test_cross_module_api.py`. |
+| Playwright E2E (`run_playwright_batch2.py`) | Chrome + isolated `soledify_auth_test` (`3307`) | **23/23 passed (`44.3s`)** | Includes [catalog.spec.ts](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/frontend/tests/catalog.spec.ts) (`2/2` covering status filtering, UI `Deactivate`/`Activate`, variant ID preservation, `390px` viewport, and cleanup). |
 
 ---
 
@@ -93,26 +95,9 @@ Inspecting `V1`, `V2`, `V6`, `V10`, `R__sample_*`, and existing Member 3 Java se
 
 ---
 
-## 7. Proposed Additive Migration (`V16` Planned Only — Not Created / Not Applied)
+## 7. Applied Additive Migration ([V16__catalog_lifecycle.sql](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/backend/src/main/resources/db/migration/V16__catalog_lifecycle.sql) — Implemented & Verified)
 
-Because existing `categories`, `products`, and `product_variants` tables (`V1`/`V2`) have no `active` columns, persistent soft-deactivation (allowing inactive materials/SKUs to remain queryable historically while blocked from new assignments) requires the planned `V16` migration (following coordinated `V12` M2, `V13` M1 core identity, `V14` Track A RBAC seeds, and `V15` audit logs):
+**Flyway Checksum:** `1692610362`
+**SHA-256:** `94F8304E355E40DF8F289412BD19E1D9DBFEE4CFF8C03D038612439E9482AEED`
 
-```sql
--- Proposed only (planned V16; do not create or apply until integrated V12-V15 tests pass):
-ALTER TABLE categories
-    ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE,
-    ADD COLUMN updated_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6));
-
-ALTER TABLE products
-    ADD COLUMN brand VARCHAR(120) NULL,
-    ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE,
-    ADD COLUMN created_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
-    ADD COLUMN updated_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6));
-
-ALTER TABLE product_variants
-    ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE,
-    ADD COLUMN created_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
-    ADD COLUMN updated_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6));
-```
-
-All `DEFAULT` values preserve existing `R__sample_*` inserts cleanly. Once approved and applied, the existing `501` lifecycle endpoints in [CatalogController.java](file:///c:/Users/Admin/SOLEDIFY%20EDI%20PROJECT/Soledify-Inventory-Management-System/backend/src/main/java/com/soledify/catalog/CatalogController.java) can toggle `active = TRUE/FALSE` directly.
+Added soft-deactivation (`active BOOLEAN NOT NULL DEFAULT TRUE` + timestamps + indexes on `categories`, `products`, `product_variants`) and nullable `products.brand VARCHAR(120)` cleanly after `V15__persistent_audit_logs.sql`. All `DEFAULT TRUE` values preserve `R__sample_*` inserts and pre-existing historical rows without modifying `V1`–`V15` or `V18`–`V21`.

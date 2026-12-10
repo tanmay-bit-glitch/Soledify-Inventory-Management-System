@@ -52,7 +52,11 @@ class PurchaseOrderService {
                        pv.shoe_size, pv.colour
                 FROM product_variants pv
                 JOIN products p ON p.id = pv.product_id
-                WHERE LOCATE(
+                JOIN categories c ON c.id = p.category_id
+                WHERE pv.active = TRUE
+                  AND p.active = TRUE
+                  AND c.active = TRUE
+                  AND LOCATE(
                     :search,
                     CONCAT_WS(' ', pv.sku, p.name, pv.size_system,
                               pv.shoe_size, pv.colour)
@@ -599,13 +603,19 @@ class PurchaseOrderService {
                 throw badRequest("A product variant cannot appear more than once in an order.");
             }
 
-            Integer count = db.sql("SELECT COUNT(*) FROM product_variants WHERE id = :id")
+            Boolean active = db.sql("""
+                    SELECT (pv.active AND p.active AND c.active)
+                    FROM product_variants pv
+                    JOIN products p ON p.id = pv.product_id
+                    JOIN categories c ON c.id = p.category_id
+                    WHERE pv.id = :id
+                    """)
                     .param("id", item.variantId())
-                    .query(Integer.class)
-                    .single();
-
-            if (count == 0) {
-                throw badRequest("Product variant " + item.variantId() + " does not exist.");
+                    .query(Boolean.class)
+                    .optional()
+                    .orElseThrow(() -> badRequest("Product variant " + item.variantId() + " does not exist."));
+            if (!Boolean.TRUE.equals(active)) {
+                throw conflict("Product variant " + item.variantId() + " is deactivated and cannot be added to a purchase order.");
             }
         }
     }

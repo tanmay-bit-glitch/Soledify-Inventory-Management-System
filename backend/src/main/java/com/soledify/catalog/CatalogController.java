@@ -88,10 +88,16 @@ public class CatalogController {
         service.deleteCategory(id, auth.getName());
     }
 
-    @PostMapping({"/categories/{id}/deactivate", "/categories/{id}/activate"})
-    CategorySummary toggleCategoryLifecycle(JwtAuthenticationToken auth, @PathVariable @Positive long id) {
+    @PostMapping("/categories/{id}/deactivate")
+    CategorySummary deactivateCategory(JwtAuthenticationToken auth, @PathVariable @Positive long id) {
         requireManage(auth);
-        throw service.lifecycleMigrationRequired("Category");
+        return service.setCategoryActive(id, false, auth.getName());
+    }
+
+    @PostMapping("/categories/{id}/activate")
+    CategorySummary activateCategory(JwtAuthenticationToken auth, @PathVariable @Positive long id) {
+        requireManage(auth);
+        return service.setCategoryActive(id, true, auth.getName());
     }
 
     @GetMapping("/products")
@@ -138,10 +144,16 @@ public class CatalogController {
         service.deleteProduct(id, auth.getName());
     }
 
-    @PostMapping({"/products/{id}/deactivate", "/products/{id}/activate"})
-    ProductDetail toggleProductLifecycle(JwtAuthenticationToken auth, @PathVariable @Positive long id) {
+    @PostMapping("/products/{id}/deactivate")
+    ProductDetail deactivateProduct(JwtAuthenticationToken auth, @PathVariable @Positive long id) {
         requireManage(auth);
-        throw service.lifecycleMigrationRequired("Product");
+        return service.setProductActive(id, false, auth.getName(), canReadCost(auth));
+    }
+
+    @PostMapping("/products/{id}/activate")
+    ProductDetail activateProduct(JwtAuthenticationToken auth, @PathVariable @Positive long id) {
+        requireManage(auth);
+        return service.setProductActive(id, true, auth.getName(), canReadCost(auth));
     }
 
     @GetMapping("/variants")
@@ -214,10 +226,16 @@ public class CatalogController {
         return service.upsertTechnicalProfile(variantId, input, auth.getName(), canReadCost(auth));
     }
 
-    @PostMapping({"/variants/{variantId}/deactivate", "/variants/{variantId}/activate"})
-    VariantDetail toggleVariantLifecycle(JwtAuthenticationToken auth, @PathVariable @Positive long variantId) {
+    @PostMapping("/variants/{variantId}/deactivate")
+    VariantDetail deactivateVariant(JwtAuthenticationToken auth, @PathVariable @Positive long variantId) {
         requireManage(auth);
-        throw service.lifecycleMigrationRequired("Variant");
+        return service.setVariantActive(variantId, false, auth.getName(), canReadCost(auth));
+    }
+
+    @PostMapping("/variants/{variantId}/activate")
+    VariantDetail activateVariant(JwtAuthenticationToken auth, @PathVariable @Positive long variantId) {
+        requireManage(auth);
+        return service.setVariantActive(variantId, true, auth.getName(), canReadCost(auth));
     }
 
     private static void requireRead(JwtAuthenticationToken auth) {

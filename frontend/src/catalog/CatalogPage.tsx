@@ -104,6 +104,7 @@ function ProductsTab({
   const token = useContext(AccessContext);
   const [search, setSearch] = useState('');
   const [categoryId, setCategoryId] = useState('');
+  const [activeFilter, setActiveFilter] = useState('');
   const [sort, setSort] = useState('name');
   const [page, setPage] = useState(0);
   const [creating, setCreating] = useState(false);
@@ -113,11 +114,26 @@ function ProductsTab({
     queryPath(catalogApi + '/products', {
       search,
       categoryId: categoryId || undefined,
+      active: activeFilter || undefined,
       sort,
       page,
       size: 10,
     }),
   );
+
+  async function toggleProductActive(p: ProductSummary) {
+    setActionError(undefined);
+    try {
+      const action = p.active ? 'deactivate' : 'activate';
+      await request<ProductDetail>(`${catalogApi}/products/${p.id}/${action}`, token, {
+        method: 'POST',
+      });
+      onBanner(`${p.active ? 'Deactivated' : 'Activated'} product ${p.name}.`);
+      products.reload();
+    } catch (failure) {
+      setActionError(failure as Error);
+    }
+  }
 
   return (
     <>
@@ -164,6 +180,18 @@ function ProductsTab({
               ))}
             </select>
             <select
+              aria-label="Filter product status"
+              value={activeFilter}
+              onChange={(e) => {
+                setActiveFilter(e.target.value);
+                setPage(0);
+              }}
+            >
+              <option value="">All statuses</option>
+              <option value="true">Active only</option>
+              <option value="false">Inactive only</option>
+            </select>
+            <select
               aria-label="Sort products"
               value={sort}
               onChange={(e) => {
@@ -198,6 +226,7 @@ function ProductsTab({
                       <Link className="cell-link" to={'/catalog/products/' + p.id}>
                         {p.name}
                       </Link>
+                      {p.brand && <small>Brand: {p.brand}</small>}
                       {p.description && <small>{p.description}</small>}
                     </td>
                     <td>{p.categoryName}</td>
@@ -213,6 +242,15 @@ function ProductsTab({
                         <Link className="button" to={'/catalog/products/' + p.id}>
                           Details
                         </Link>
+                        {canManage && p.lifecycleToggleSupported && (
+                          <button
+                            type="button"
+                            className="button"
+                            onClick={() => void toggleProductActive(p)}
+                          >
+                            {p.active ? 'Deactivate' : 'Activate'}
+                          </button>
+                        )}
                         {canManage && p.variantCount === 0 && (
                           <button
                             type="button"
@@ -233,7 +271,7 @@ function ProductsTab({
               </Table>
             ) : (
               <Empty>
-                {search || categoryId
+                {search || categoryId || activeFilter
                   ? 'No products match these filters.'
                   : 'No products in the catalogue yet.'}
               </Empty>
@@ -280,6 +318,7 @@ function CreateProductPanel({
   const token = useContext(AccessContext);
   const [categoryId, setCategoryId] = useState(categories[0] ? String(categories[0].id) : '');
   const [name, setName] = useState('');
+  const [brand, setBrand] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState<Error>();
   const [saving, setSaving] = useState(false);
@@ -296,6 +335,7 @@ function CreateProductPanel({
         body: JSON.stringify({
           categoryId: Number(categoryId),
           name: name.trim(),
+          brand: brand.trim() || null,
           description: description.trim() || null,
         }),
       });
@@ -338,6 +378,11 @@ function CreateProductPanel({
               <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={160} />
               {fieldErrors.name && <small className="field-error">{fieldErrors.name}</small>}
             </label>
+            <label className="field">
+              <span>Brand</span>
+              <input value={brand} onChange={(e) => setBrand(e.target.value)} maxLength={120} />
+              {fieldErrors.brand && <small className="field-error">{fieldErrors.brand}</small>}
+            </label>
             <label className="field full">
               <span>Description</span>
               <textarea value={description} onChange={(e) => setDescription(e.target.value)} maxLength={4000} rows={3} />
@@ -369,6 +414,7 @@ function VariantsTab({
   const [categoryId, setCategoryId] = useState('');
   const [unit, setUnit] = useState('');
   const [family, setFamily] = useState('');
+  const [activeFilter, setActiveFilter] = useState('');
   const [page, setPage] = useState(0);
 
   const variants = useResource<Page<VariantSummary>>(
@@ -377,6 +423,7 @@ function VariantsTab({
       categoryId: categoryId || undefined,
       unit: unit || undefined,
       family: family || undefined,
+      active: activeFilter || undefined,
       page,
       size: 12,
     }),
@@ -441,6 +488,18 @@ function VariantsTab({
             <option value="INVERTER">Inverter</option>
             <option value="DC_CABLE">DC Cable</option>
           </select>
+          <select
+            aria-label="Filter variant status"
+            value={activeFilter}
+            onChange={(e) => {
+              setActiveFilter(e.target.value);
+              setPage(0);
+            }}
+          >
+            <option value="">All statuses</option>
+            <option value="true">Active only</option>
+            <option value="false">Inactive only</option>
+          </select>
         </div>
       </div>
 
@@ -500,6 +559,7 @@ function CategoriesTab({
 }) {
   const token = useContext(AccessContext);
   const [search, setSearch] = useState('');
+  const [activeFilter, setActiveFilter] = useState('');
   const [page, setPage] = useState(0);
   const [newName, setNewName] = useState('');
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -507,7 +567,27 @@ function CategoriesTab({
   const [error, setError] = useState<Error>();
   const [saving, setSaving] = useState(false);
 
-  const list = useResource<Page<CategorySummary>>(queryPath(catalogApi + '/categories', { search, page, size: 15 }));
+  const list = useResource<Page<CategorySummary>>(
+    queryPath(catalogApi + '/categories', { search, active: activeFilter || undefined, page, size: 15 }),
+  );
+
+  async function toggleCategoryActive(c: CategorySummary) {
+    setError(undefined);
+    setSaving(true);
+    try {
+      const action = c.active ? 'deactivate' : 'activate';
+      await request<CategorySummary>(`${catalogApi}/categories/${c.id}/${action}`, token, {
+        method: 'POST',
+      });
+      onBanner(`${c.active ? 'Deactivated' : 'Activated'} category ${c.name}.`);
+      list.reload();
+      onChanged();
+    } catch (failure) {
+      setError(failure as Error);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function createCategory(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -566,11 +646,23 @@ function CategoriesTab({
               setPage(0);
             }}
           />
+          <select
+            aria-label="Filter category status"
+            value={activeFilter}
+            onChange={(e) => {
+              setActiveFilter(e.target.value);
+              setPage(0);
+            }}
+          >
+            <option value="">All statuses</option>
+            <option value="true">Active only</option>
+            <option value="false">Inactive only</option>
+          </select>
         </div>
       </div>
 
       <p className="muted section-note">
-        Categories referenced by products cannot be deleted. Soft deactivation requires the pending additive catalogue lifecycle migration.
+        Categories referenced by products cannot be deleted. Soft deactivation cascades to the category&apos;s products and SKU variants while preserving historical records.
       </p>
 
       {error && <Feedback error={error} />}
@@ -640,6 +732,16 @@ function CategoriesTab({
                         >
                           Rename
                         </button>
+                        {c.lifecycleToggleSupported && (
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={saving}
+                            onClick={() => void toggleCategoryActive(c)}
+                          >
+                            {c.active ? 'Deactivate' : 'Activate'}
+                          </button>
+                        )}
                         {c.productCount === 0 && (
                           <button
                             type="button"

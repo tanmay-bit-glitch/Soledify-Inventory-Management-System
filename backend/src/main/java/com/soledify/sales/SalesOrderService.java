@@ -835,10 +835,19 @@ class SalesOrderService {
             if (!seen.add(item.variantId())) {
                 throw badRequest("Each product variant can only appear once in a sales order.");
             }
-            Integer count = db.sql("SELECT COUNT(*) FROM product_variants WHERE id = :id")
-                    .param("id", item.variantId()).query(Integer.class).single();
-            if (count == 0) {
-                throw badRequest("Product variant " + item.variantId() + " does not exist.");
+            Boolean active = db.sql("""
+                    SELECT (pv.active AND p.active AND c.active)
+                    FROM product_variants pv
+                    JOIN products p ON p.id = pv.product_id
+                    JOIN categories c ON c.id = p.category_id
+                    WHERE pv.id = :id
+                    """)
+                    .param("id", item.variantId())
+                    .query(Boolean.class)
+                    .optional()
+                    .orElseThrow(() -> badRequest("Product variant " + item.variantId() + " does not exist."));
+            if (!Boolean.TRUE.equals(active)) {
+                throw conflict("Product variant " + item.variantId() + " is deactivated and cannot be ordered.");
             }
         }
     }

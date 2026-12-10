@@ -31,10 +31,9 @@ class CatalogService {
 
     @Transactional(readOnly = true)
     Page<CategorySummary> listCategories(String search, Boolean active, int page, int size) {
-        requireSupportedLifecycleFilter(active, "Category");
-        long total = repository.countCategories(search);
-        var items = repository.listCategories(search, page, size).stream()
-                .map(c -> new CategorySummary(c.id(), c.name(), c.productCount(), true, false))
+        long total = repository.countCategories(search, active);
+        var items = repository.listCategories(search, active, page, size).stream()
+                .map(c -> new CategorySummary(c.id(), c.name(), c.productCount(), c.active(), true))
                 .toList();
         return new Page<>(items, total, page, size);
     }
@@ -43,7 +42,7 @@ class CatalogService {
     CategorySummary getCategory(long id) {
         var row = repository.findCategoryById(id, false)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found."));
-        return new CategorySummary(row.id(), row.name(), row.productCount(), true, false);
+        return new CategorySummary(row.id(), row.name(), row.productCount(), row.active(), true);
     }
 
     @Transactional
@@ -102,16 +101,34 @@ class CatalogService {
                 "Deleted unreferenced category.", Map.of("name", existing.name())));
     }
 
+    @Transactional
+    CategorySummary setCategoryActive(long id, boolean active, String actor) {
+        var existing = repository.findCategoryById(id, true)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found."));
+        if (existing.active() != active) {
+            repository.setCategoryActive(id, active);
+            audit.publish(SecurityAuditEvent.of(
+                    actor,
+                    "CATALOG",
+                    active ? "CATEGORY_ACTIVATED" : "CATEGORY_DEACTIVATED",
+                    "CATEGORY",
+                    Long.toString(id),
+                    "SUCCESS",
+                    active ? "Activated product category." : "Deactivated product category and cascaded to its products and variants.",
+                    Map.of("name", existing.name(), "active", active)));
+        }
+        return getCategory(id);
+    }
+
     @Transactional(readOnly = true)
     Page<ProductSummary> listProducts(String search, Long categoryId, Boolean active, String sort, int page, int size) {
-        requireSupportedLifecycleFilter(active, "Product");
-        long total = repository.countProducts(search, categoryId);
-        var items = repository.listProducts(search, categoryId, sort, page, size).stream()
+        long total = repository.countProducts(search, categoryId, active);
+        var items = repository.listProducts(search, categoryId, active, sort, page, size).stream()
                 .map(p -> {
                     var skus = repository.findSkusForProduct(p.id());
                     return new ProductSummary(
-                            p.id(), p.categoryId(), p.categoryName(), p.name(), p.description(),
-                            skus.size(), skus, true, false);
+                            p.id(), p.categoryId(), p.categoryName(), p.name(), p.brand(), p.description(),
+                            skus.size(), skus, p.active(), true);
                 })
                 .toList();
         return new Page<>(items, total, page, size);
@@ -130,24 +147,30 @@ class CatalogService {
                 product.categoryId(),
                 product.categoryName(),
                 product.name(),
+                product.brand(),
                 product.description(),
+                product.active(),
                 true,
-                false,
                 hasRefs,
                 variants);
     }
 
     @Transactional
     ProductDetail createProduct(ProductInput input, String actor, boolean includeCost) {
-        repository.findCategoryById(input.categoryId(), false)
+        var category = repository.findCategoryById(input.categoryId(), true)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Selected category does not exist."));
+        if (!category.active()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Cannot create product under a deactivated category.");
+        }
         String name = input.name().strip();
+        String brand = cleanNullable(input.brand());
         String description = cleanNullable(input.description());
         if (repository.productNameExistsInCategory(input.categoryId(), name, null)) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "A product with that name already exists in this category.");
         }
-        long id = repository.insertProduct(input.categoryId(), name, description);
+        long id = repository.insertProduct(input.categoryId(), name, brand, description);
         audit.publish(SecurityAuditEvent.of(
                 actor, "CATALOG", "PRODUCT_CREATED", "PRODUCT", Long.toString(id), "SUCCESS",
                 "Created catalogue product.", Map.of("categoryId", input.categoryId(), "name", name)));
@@ -158,18 +181,51 @@ class CatalogService {
     ProductDetail updateProduct(long id, ProductInput input, String actor, boolean includeCost) {
         repository.findProductById(id, true)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found."));
-        repository.findCategoryById(input.categoryId(), false)
+        var category = repository.findCategoryById(input.categoryId(), false)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Selected category does not exist."));
+        if (!category.active()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Cannot move product into a deactivated category.");
+        }
         String name = input.name().strip();
+        String brand = cleanNullable(input.brand());
         String description = cleanNullable(input.description());
         if (repository.productNameExistsInCategory(input.categoryId(), name, id)) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "A product with that name already exists in this category.");
         }
-        repository.updateProduct(id, input.categoryId(), name, description);
+        repository.updateProduct(id, input.categoryId(), name, brand, description);
         audit.publish(SecurityAuditEvent.of(
                 actor, "CATALOG", "PRODUCT_UPDATED", "PRODUCT", Long.toString(id), "SUCCESS",
                 "Updated catalogue product.", Map.of("categoryId", input.categoryId(), "name", name)));
+        return getProduct(id, includeCost);
+    }
+
+    @Transactional
+    ProductDetail setProductActive(long id, boolean active, String actor, boolean includeCost) {
+        var existing = repository.findProductById(id, true)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found."));
+        if (active) {
+            var category = repository.findCategoryById(existing.categoryId(), true)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found."));
+            if (!category.active()) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Cannot activate product while its category (" + category.name() + ") is deactivated.");
+            }
+        }
+        if (existing.active() != active) {
+            repository.setProductActive(id, active);
+            audit.publish(SecurityAuditEvent.of(
+                    actor,
+                    "CATALOG",
+                    active ? "PRODUCT_ACTIVATED" : "PRODUCT_DEACTIVATED",
+                    "PRODUCT",
+                    Long.toString(id),
+                    "SUCCESS",
+                    active ? "Activated catalogue product." : "Deactivated catalogue product and its variants.",
+                    Map.of("name", existing.name(), "active", active)));
+        }
         return getProduct(id, includeCost);
     }
 
@@ -195,7 +251,6 @@ class CatalogService {
     @Transactional(readOnly = true)
     Page<VariantSummary> listVariants(
             String search, Long categoryId, String unit, String family, Boolean active, int page, int size) {
-        requireSupportedLifecycleFilter(active, "Variant");
         String normalizedUnit = null;
         if (StringUtils.hasText(unit)) {
             normalizedUnit = validateUnitOrThrow(unit);
@@ -207,8 +262,8 @@ class CatalogService {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported technical family filter.");
             }
         }
-        long total = repository.countVariants(search, categoryId, normalizedUnit, normalizedFamily);
-        var items = repository.listVariants(search, categoryId, normalizedUnit, normalizedFamily, page, size).stream()
+        long total = repository.countVariants(search, categoryId, normalizedUnit, normalizedFamily, active);
+        var items = repository.listVariants(search, categoryId, normalizedUnit, normalizedFamily, active, page, size).stream()
                 .map(CatalogService::toVariantSummary)
                 .toList();
         return new Page<>(items, total, page, size);
@@ -232,8 +287,12 @@ class CatalogService {
 
     @Transactional
     VariantDetail createVariant(long productId, VariantInput input, String actor, boolean includeCost) {
-        repository.findProductById(productId, true)
+        var product = repository.findProductById(productId, true)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found."));
+        if (!product.active()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Cannot create SKU variant under a deactivated product.");
+        }
         String sku = normalizeSku(input.sku());
         String unit = validateUnitOrThrow(input.inventoryUnit());
         if (repository.skuExists(sku, null)) {
@@ -349,18 +408,28 @@ class CatalogService {
         return getVariant(variantId, includeCost);
     }
 
-    ResponseStatusException lifecycleMigrationRequired(String entityType) {
-        return new ResponseStatusException(
-                HttpStatus.NOT_IMPLEMENTED,
-                entityType + " activate/deactivate persistence requires the pending additive catalogue lifecycle migration.");
-    }
-
-    private static void requireSupportedLifecycleFilter(Boolean active, String entityType) {
-        if (Boolean.FALSE.equals(active)) {
+    @Transactional
+    VariantDetail setVariantActive(long variantId, boolean active, String actor, boolean includeCost) {
+        var existing = repository.findVariantById(variantId, true)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Variant not found."));
+        if (active && (!existing.categoryActive() || !existing.productActive())) {
             throw new ResponseStatusException(
-                    HttpStatus.NOT_IMPLEMENTED,
-                    entityType + " inactive filtering (active=false) requires the pending additive catalogue lifecycle migration.");
+                    HttpStatus.CONFLICT,
+                    "Cannot activate SKU " + existing.sku() + " while its parent product or category is deactivated.");
         }
+        if (existing.active() != active) {
+            repository.setVariantActive(variantId, active);
+            audit.publish(SecurityAuditEvent.of(
+                    actor,
+                    "CATALOG",
+                    active ? "VARIANT_ACTIVATED" : "VARIANT_DEACTIVATED",
+                    "VARIANT",
+                    Long.toString(variantId),
+                    "SUCCESS",
+                    active ? "Activated SKU variant." : "Deactivated SKU variant while preserving historical references.",
+                    Map.of("sku", existing.sku(), "active", active)));
+        }
+        return getVariant(variantId, includeCost);
     }
 
     private VariantDetail toVariantDetail(CatalogRepository.VariantRow v, boolean includeCost) {
@@ -392,8 +461,8 @@ class CatalogService {
                 v.sizeSystem(),
                 v.shoeSize(),
                 v.colour(),
+                v.active(),
                 true,
-                false,
                 !refs.isEmpty(),
                 refs,
                 bomProfile,
@@ -412,8 +481,8 @@ class CatalogService {
                 v.sizeSystem(),
                 v.shoeSize(),
                 v.colour(),
+                v.active(),
                 true,
-                false,
                 v.referencedByOperations(),
                 v.techFamily() != null,
                 v.bomSpecifications() != null);

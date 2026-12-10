@@ -1,5 +1,6 @@
 package com.soledify.inventory;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -110,7 +111,35 @@ public final class InventoryModels {
             BigDecimal quantityDelta,
             String reference,
             String actor,
-            Instant occurredAt) {}
+            Instant occurredAt,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String sourceType,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String sourceId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String reasonCode,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal beforePhysical,
+            @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal afterPhysical,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String requestKey) {
+        public StockMovementView(
+                long id,
+                long positionId,
+                long warehouseId,
+                String warehouseCode,
+                String warehouseName,
+                long locationId,
+                String locationCode,
+                long variantId,
+                String sku,
+                String materialName,
+                String unit,
+                String movementType,
+                BigDecimal quantityDelta,
+                String reference,
+                String actor,
+                Instant occurredAt) {
+            this(id, positionId, warehouseId, warehouseCode, warehouseName, locationId, locationCode,
+                    variantId, sku, materialName, unit, movementType, quantityDelta, reference, actor, occurredAt,
+                    null, null, null, null, null, null);
+        }
+    }
 
     public record StockMutationResult(
             InventoryPositionView position,
@@ -126,7 +155,27 @@ public final class InventoryModels {
             BigDecimal unitCost,
             BigDecimal reorderLevel,
             String reference,
-            String actor) {}
+            String actor,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            String idempotencyKey) {
+        public ReceiptCommand(
+                long warehouseId,
+                long locationId,
+                long variantId,
+                BigDecimal acceptedQuantity,
+                BigDecimal damagedQuantity,
+                MovementType acceptedMovementType,
+                BigDecimal unitCost,
+                BigDecimal reorderLevel,
+                String reference,
+                String actor) {
+            this(warehouseId, locationId, variantId, acceptedQuantity, damagedQuantity,
+                    acceptedMovementType, unitCost, reorderLevel, reference, actor,
+                    null, null, null, null);
+        }
+    }
 
     public record IssueCommand(
             long warehouseId,
@@ -135,7 +184,23 @@ public final class InventoryModels {
             BigDecimal quantity,
             MovementType movementType,
             String reference,
-            String actor) {}
+            String actor,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            String idempotencyKey) {
+        public IssueCommand(
+                long warehouseId,
+                long locationId,
+                long variantId,
+                BigDecimal quantity,
+                MovementType movementType,
+                String reference,
+                String actor) {
+            this(warehouseId, locationId, variantId, quantity, movementType, reference, actor,
+                    null, null, null, null);
+        }
+    }
 
     public record AdjustCommand(
             long warehouseId,
@@ -144,24 +209,69 @@ public final class InventoryModels {
             BigDecimal quantityDelta,
             boolean unavailableAdjustment,
             String reference,
-            String actor) {}
+            String actor,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            String idempotencyKey) {
+        public AdjustCommand(
+                long warehouseId,
+                long locationId,
+                long variantId,
+                BigDecimal quantityDelta,
+                boolean unavailableAdjustment,
+                String reference,
+                String actor) {
+            this(warehouseId, locationId, variantId, quantityDelta, unavailableAdjustment, reference, actor,
+                    null, null, null, null);
+        }
+    }
 
     public record ReserveCommand(
             long positionId,
             BigDecimal delta,
-            String actor) {}
+            String actor,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            String idempotencyKey) {
+        public ReserveCommand(long positionId, BigDecimal delta, String actor) {
+            this(positionId, delta, actor, null, null, null, null);
+        }
+    }
 
     public record ConsumeReservedCommand(
             long positionId,
             BigDecimal quantity,
             MovementType movementType,
             String reference,
-            String actor) {}
+            String actor,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            String idempotencyKey) {
+        public ConsumeReservedCommand(
+                long positionId,
+                BigDecimal quantity,
+                MovementType movementType,
+                String reference,
+                String actor) {
+            this(positionId, quantity, movementType, reference, actor, null, null, null, null);
+        }
+    }
 
     public record TransferReserveCommand(
             long positionId,
             BigDecimal delta,
-            String actor) {}
+            String actor,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            String idempotencyKey) {
+        public TransferReserveCommand(long positionId, BigDecimal delta, String actor) {
+            this(positionId, delta, actor, null, null, null, null);
+        }
+    }
 
     public record TransferDispatchCommand(
             long sourcePositionId,
@@ -169,7 +279,22 @@ public final class InventoryModels {
             long destinationLocationId,
             BigDecimal quantity,
             String reference,
-            String actor) {}
+            String actor,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            String idempotencyKey) {
+        public TransferDispatchCommand(
+                long sourcePositionId,
+                long destinationWarehouseId,
+                long destinationLocationId,
+                BigDecimal quantity,
+                String reference,
+                String actor) {
+            this(sourcePositionId, destinationWarehouseId, destinationLocationId, quantity, reference, actor,
+                    null, null, null, null);
+        }
+    }
 
     public record TransferReceiveCommand(
             long sourcePositionId,
@@ -179,5 +304,23 @@ public final class InventoryModels {
             BigDecimal damagedQuantity,
             BigDecimal missingQuantity,
             String reference,
-            String actor) {}
+            String actor,
+            String sourceType,
+            String sourceId,
+            String reasonCode,
+            String idempotencyKey) {
+        public TransferReceiveCommand(
+                long sourcePositionId,
+                long destinationWarehouseId,
+                long destinationLocationId,
+                BigDecimal receivedQuantity,
+                BigDecimal damagedQuantity,
+                BigDecimal missingQuantity,
+                String reference,
+                String actor) {
+            this(sourcePositionId, destinationWarehouseId, destinationLocationId,
+                    receivedQuantity, damagedQuantity, missingQuantity, reference, actor,
+                    null, null, null, null);
+        }
+    }
 }

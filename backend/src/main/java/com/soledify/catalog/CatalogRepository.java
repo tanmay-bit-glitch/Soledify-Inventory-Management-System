@@ -20,9 +20,24 @@ import org.springframework.stereotype.Repository;
 class CatalogRepository {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
-    record CategoryRow(long id, String name, long productCount) {}
+    record CategoryRow(long id, String name, long productCount, boolean active) {
+        CategoryRow(long id, String name, long productCount) {
+            this(id, name, productCount, true);
+        }
+    }
 
-    record ProductRow(long id, long categoryId, String categoryName, String name, String description) {}
+    record ProductRow(
+            long id,
+            long categoryId,
+            String categoryName,
+            String name,
+            String brand,
+            String description,
+            boolean active) {
+        ProductRow(long id, long categoryId, String categoryName, String name, String description) {
+            this(id, categoryId, categoryName, name, null, description, true);
+        }
+    }
 
     record VariantRow(
             long id,
@@ -42,19 +57,49 @@ class CatalogRepository {
             String techSpecificationsJson,
             BigDecimal techUnitPrice,
             String techCurrency,
-            boolean referencedByOperations) {}
+            boolean referencedByOperations,
+            boolean active,
+            boolean productActive,
+            boolean categoryActive) {
+        VariantRow(
+                long id,
+                long productId,
+                String productName,
+                long categoryId,
+                String categoryName,
+                String sku,
+                String inventoryUnit,
+                String sizeSystem,
+                String shoeSize,
+                String colour,
+                String bomSpecifications,
+                String bomCompatibilityGroup,
+                String techFamily,
+                String techManufacturer,
+                String techSpecificationsJson,
+                BigDecimal techUnitPrice,
+                String techCurrency,
+                boolean referencedByOperations) {
+            this(id, productId, productName, categoryId, categoryName, sku, inventoryUnit, sizeSystem, shoeSize, colour,
+                    bomSpecifications, bomCompatibilityGroup, techFamily, techManufacturer, techSpecificationsJson,
+                    techUnitPrice, techCurrency, referencedByOperations, true, true, true);
+        }
+    }
 
     private static final RowMapper<CategoryRow> CATEGORY_MAPPER = (r, i) -> new CategoryRow(
             r.getLong("id"),
             r.getString("name"),
-            r.getLong("product_count"));
+            r.getLong("product_count"),
+            r.getBoolean("active"));
 
     private static final RowMapper<ProductRow> PRODUCT_MAPPER = (r, i) -> new ProductRow(
             r.getLong("id"),
             r.getLong("category_id"),
             r.getString("category_name"),
             r.getString("name"),
-            r.getString("description"));
+            r.getString("brand"),
+            r.getString("description"),
+            r.getBoolean("active"));
 
     private static final RowMapper<VariantRow> VARIANT_MAPPER = (r, i) -> new VariantRow(
             r.getLong("id"),
@@ -74,7 +119,10 @@ class CatalogRepository {
             r.getString("tech_specifications"),
             r.getBigDecimal("tech_unit_price"),
             r.getString("tech_currency"),
-            r.getBoolean("referenced_by_operations"));
+            r.getBoolean("referenced_by_operations"),
+            r.getBoolean("active"),
+            r.getBoolean("product_active"),
+            r.getBoolean("category_active"));
 
     private static final String VARIANT_SELECT = """
             SELECT v.id,
@@ -87,6 +135,9 @@ class CatalogRepository {
                    v.size_system,
                    v.shoe_size,
                    v.colour,
+                   v.active,
+                   p.active AS product_active,
+                   c.active AS category_active,
                    bp.specifications AS bom_specifications,
                    bp.compatibility_group AS bom_compatibility_group,
                    tp.family AS tech_family,
@@ -115,28 +166,39 @@ class CatalogRepository {
         this.json = json;
     }
 
-    List<CategoryRow> listCategories(String search, int page, int size) {
+    List<CategoryRow> listCategories(String search, Boolean active, int page, int size) {
         String term = search == null ? "" : search.strip();
+        var params = new HashMap<String, Object>();
+        params.put("search", term);
+        params.put("active", active);
         return db.sql("""
-                SELECT c.id, c.name, COUNT(p.id) AS product_count
+                SELECT c.id, c.name, COUNT(p.id) AS product_count, c.active
                 FROM categories c
                 LEFT JOIN products p ON p.category_id = c.id
                 WHERE LOCATE(:search, c.name) > 0
-                GROUP BY c.id, c.name
+                  AND (:active IS NULL OR c.active = :active)
+                GROUP BY c.id, c.name, c.active
                 ORDER BY c.name, c.id
                 LIMIT :size OFFSET :offset
                 """)
-                .param("search", term)
+                .params(params)
                 .param("size", size)
                 .param("offset", (long) page * size)
                 .query(CATEGORY_MAPPER)
                 .list();
     }
 
-    long countCategories(String search) {
+    long countCategories(String search, Boolean active) {
         String term = search == null ? "" : search.strip();
-        return db.sql("SELECT COUNT(*) FROM categories WHERE LOCATE(:search, name) > 0")
-                .param("search", term)
+        var params = new HashMap<String, Object>();
+        params.put("search", term);
+        params.put("active", active);
+        return db.sql("""
+                SELECT COUNT(*) FROM categories
+                WHERE LOCATE(:search, name) > 0
+                  AND (:active IS NULL OR active = :active)
+                """)
+                .params(params)
                 .query(Long.class)
                 .single();
     }
@@ -152,15 +214,35 @@ class CatalogRepository {
             }
         }
         return db.sql("""
-                SELECT c.id, c.name, COUNT(p.id) AS product_count
+                SELECT c.id, c.name, COUNT(p.id) AS product_count, c.active
                 FROM categories c
                 LEFT JOIN products p ON p.category_id = c.id
                 WHERE c.id = :id
-                GROUP BY c.id, c.name
+                GROUP BY c.id, c.name, c.active
                 """)
                 .param("id", id)
                 .query(CATEGORY_MAPPER)
                 .optional();
+    }
+
+    void setCategoryActive(long id, boolean active) {
+        db.sql("UPDATE categories SET active = :active WHERE id = :id")
+                .param("active", active)
+                .param("id", id)
+                .update();
+        if (!active) {
+            db.sql("UPDATE products SET active = FALSE WHERE category_id = :id")
+                    .param("id", id)
+                    .update();
+            db.sql("""
+                    UPDATE product_variants v
+                    JOIN products p ON p.id = v.product_id
+                    SET v.active = FALSE
+                    WHERE p.category_id = :id
+                    """)
+                    .param("id", id)
+                    .update();
+        }
     }
 
     boolean categoryNameExists(String name, Long excludeId) {
@@ -196,8 +278,8 @@ class CatalogRepository {
         db.sql("DELETE FROM categories WHERE id = :id").param("id", id).update();
     }
 
-    List<ProductRow> listProducts(String search, Long categoryId, String sort, int page, int size) {
-        var params = productFilterParams(search, categoryId);
+    List<ProductRow> listProducts(String search, Long categoryId, Boolean active, String sort, int page, int size) {
+        var params = productFilterParams(search, categoryId, active);
         String orderBy = switch (sort == null ? "" : sort) {
             case "name_desc" -> "ORDER BY p.name DESC, p.id DESC";
             case "newest" -> "ORDER BY p.id DESC";
@@ -205,7 +287,7 @@ class CatalogRepository {
             default -> "ORDER BY p.name ASC, p.id ASC";
         };
         return db.sql("""
-                SELECT p.id, p.category_id, c.name AS category_name, p.name, p.description
+                SELECT p.id, p.category_id, c.name AS category_name, p.name, p.brand, p.description, p.active
                 FROM products p
                 JOIN categories c ON c.id = p.category_id
                 """ + productWhereClause() + " " + orderBy + " LIMIT :size OFFSET :offset")
@@ -216,8 +298,8 @@ class CatalogRepository {
                 .list();
     }
 
-    long countProducts(String search, Long categoryId) {
-        var params = productFilterParams(search, categoryId);
+    long countProducts(String search, Long categoryId, Boolean active) {
+        var params = productFilterParams(search, categoryId, active);
         return db.sql("""
                 SELECT COUNT(*)
                 FROM products p
@@ -231,9 +313,10 @@ class CatalogRepository {
     private static String productWhereClause() {
         return """
                 WHERE (:categoryId IS NULL OR p.category_id = :categoryId)
+                  AND (:active IS NULL OR p.active = :active)
                   AND (
                     :search = ''
-                    OR LOCATE(:search, CONCAT_WS(' ', p.name, COALESCE(p.description, ''), c.name)) > 0
+                    OR LOCATE(:search, CONCAT_WS(' ', p.name, COALESCE(p.brand, ''), COALESCE(p.description, ''), c.name)) > 0
                     OR EXISTS (
                         SELECT 1 FROM product_variants pv
                         WHERE pv.product_id = p.id AND LOCATE(:search, pv.sku) > 0
@@ -242,10 +325,11 @@ class CatalogRepository {
                 """;
     }
 
-    private static Map<String, Object> productFilterParams(String search, Long categoryId) {
+    private static Map<String, Object> productFilterParams(String search, Long categoryId, Boolean active) {
         var params = new HashMap<String, Object>();
         params.put("search", search == null ? "" : search.strip());
         params.put("categoryId", categoryId);
+        params.put("active", active);
         return params;
     }
 
@@ -260,7 +344,7 @@ class CatalogRepository {
             }
         }
         return db.sql("""
-                SELECT p.id, p.category_id, c.name AS category_name, p.name, p.description
+                SELECT p.id, p.category_id, c.name AS category_name, p.name, p.brand, p.description, p.active
                 FROM products p
                 JOIN categories c ON c.id = p.category_id
                 WHERE p.id = :id
@@ -286,23 +370,37 @@ class CatalogRepository {
                 .single();
     }
 
-    long insertProduct(long categoryId, String name, String description) {
+    long insertProduct(long categoryId, String name, String brand, String description) {
         var key = new GeneratedKeyHolder();
-        db.sql("INSERT INTO products (category_id, name, description) VALUES (:categoryId, :name, :description)")
+        db.sql("INSERT INTO products (category_id, name, brand, description) VALUES (:categoryId, :name, :brand, :description)")
                 .param("categoryId", categoryId)
                 .param("name", name)
+                .param("brand", brand)
                 .param("description", description)
                 .update(key, "id");
         return key.getKey().longValue();
     }
 
-    void updateProduct(long id, long categoryId, String name, String description) {
-        db.sql("UPDATE products SET category_id = :categoryId, name = :name, description = :description WHERE id = :id")
+    void updateProduct(long id, long categoryId, String name, String brand, String description) {
+        db.sql("UPDATE products SET category_id = :categoryId, name = :name, brand = :brand, description = :description WHERE id = :id")
                 .param("categoryId", categoryId)
                 .param("name", name)
+                .param("brand", brand)
                 .param("description", description)
                 .param("id", id)
                 .update();
+    }
+
+    void setProductActive(long id, boolean active) {
+        db.sql("UPDATE products SET active = :active WHERE id = :id")
+                .param("active", active)
+                .param("id", id)
+                .update();
+        if (!active) {
+            db.sql("UPDATE product_variants SET active = FALSE WHERE product_id = :id")
+                    .param("id", id)
+                    .update();
+        }
     }
 
     long countProductVariants(long productId) {
@@ -330,8 +428,9 @@ class CatalogRepository {
                 .list();
     }
 
-    List<VariantRow> listVariants(String search, Long categoryId, String unit, String family, int page, int size) {
-        var params = variantFilterParams(search, categoryId, unit, family);
+    List<VariantRow> listVariants(
+            String search, Long categoryId, String unit, String family, Boolean active, int page, int size) {
+        var params = variantFilterParams(search, categoryId, unit, family, active);
         return db.sql(VARIANT_SELECT + variantWhereClause() + " ORDER BY v.sku ASC, v.id ASC LIMIT :size OFFSET :offset")
                 .params(params)
                 .param("size", size)
@@ -340,8 +439,8 @@ class CatalogRepository {
                 .list();
     }
 
-    long countVariants(String search, Long categoryId, String unit, String family) {
-        var params = variantFilterParams(search, categoryId, unit, family);
+    long countVariants(String search, Long categoryId, String unit, String family, Boolean active) {
+        var params = variantFilterParams(search, categoryId, unit, family, active);
         return db.sql("""
                 SELECT COUNT(*)
                 FROM product_variants v
@@ -359,20 +458,30 @@ class CatalogRepository {
                 WHERE (:categoryId IS NULL OR p.category_id = :categoryId)
                   AND (:unit IS NULL OR v.inventory_unit = :unit)
                   AND (:family IS NULL OR tp.family = :family)
+                  AND (:active IS NULL OR v.active = :active)
                   AND (
                     :search = ''
-                    OR LOCATE(:search, CONCAT_WS(' ', v.sku, p.name, c.name, COALESCE(tp.manufacturer, ''))) > 0
+                    OR LOCATE(:search, CONCAT_WS(' ', v.sku, p.name, COALESCE(p.brand, ''), c.name, COALESCE(tp.manufacturer, ''))) > 0
                   )
                 """;
     }
 
-    private static Map<String, Object> variantFilterParams(String search, Long categoryId, String unit, String family) {
+    private static Map<String, Object> variantFilterParams(
+            String search, Long categoryId, String unit, String family, Boolean active) {
         var params = new HashMap<String, Object>();
         params.put("search", search == null ? "" : search.strip());
         params.put("categoryId", categoryId);
         params.put("unit", unit == null || unit.isBlank() ? null : unit.strip());
         params.put("family", family == null || family.isBlank() ? null : family.strip());
+        params.put("active", active);
         return params;
+    }
+
+    void setVariantActive(long variantId, boolean active) {
+        db.sql("UPDATE product_variants SET active = :active WHERE id = :id")
+                .param("active", active)
+                .param("id", variantId)
+                .update();
     }
 
     Optional<VariantRow> findVariantById(long variantId, boolean lock) {

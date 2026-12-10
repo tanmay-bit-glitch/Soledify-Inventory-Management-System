@@ -102,22 +102,60 @@ class CatalogTest {
                         "usr-1",
                         false)).getStatusCode());
 
-        assertEquals(HttpStatus.NOT_IMPLEMENTED, service.lifecycleMigrationRequired("Product").getStatusCode());
+        assertTrue(withCost.lifecycleToggleSupported());
     }
 
     @Test
-    void inactiveFilterRejectsWith501AndPermissionsEnforced() {
-        assertEquals(HttpStatus.NOT_IMPLEMENTED, assertThrows(ResponseStatusException.class,
-                () -> service.listCategories("", false, 0, 20)).getStatusCode());
-        assertEquals(HttpStatus.NOT_IMPLEMENTED, assertThrows(ResponseStatusException.class,
-                () -> service.listProducts("", null, false, "name", 0, 20)).getStatusCode());
-        assertEquals(HttpStatus.NOT_IMPLEMENTED, assertThrows(ResponseStatusException.class,
-                () -> service.listVariants("", null, "", "", false, 0, 20)).getStatusCode());
+    void lifecycleDeactivationReactivationFiltersAndPermissionsWork() {
+        when(repository.countCategories("Solar", false)).thenReturn(1L);
+        when(repository.listCategories("Solar", false, 0, 20))
+                .thenReturn(List.of(new CatalogRepository.CategoryRow(9L, "Solar", 1L, false)));
+        var inactiveCats = service.listCategories("Solar", false, 0, 20);
+        assertEquals(1, inactiveCats.items().size());
+        assertFalse(inactiveCats.items().getFirst().active());
+        assertTrue(inactiveCats.items().getFirst().lifecycleToggleSupported());
+
+        when(repository.countProducts("", null, false)).thenReturn(0L);
+        assertEquals(0, service.listProducts("", null, false, "name", 0, 20).total());
+        assertEquals(0, service.listVariants("", null, "", "", false, 0, 20).total());
+
+        // Deactivate category cascades in repository and publishes audit
+        when(repository.findCategoryById(9L, true))
+                .thenReturn(Optional.of(new CatalogRepository.CategoryRow(9L, "Solar", 1L, true)));
+        when(repository.findCategoryById(9L, false))
+                .thenReturn(Optional.of(new CatalogRepository.CategoryRow(9L, "Solar", 1L, false)));
+        var deactCat = service.setCategoryActive(9L, false, "usr-1");
+        assertFalse(deactCat.active());
+        verify(repository).setCategoryActive(9L, false);
+        assertEquals("CATEGORY_DEACTIVATED", events.getLast().action());
+
+        // After category deactivation, locked lookups observe active=false; creating or activating children -> 409 Conflict
+        when(repository.findCategoryById(9L, true))
+                .thenReturn(Optional.of(new CatalogRepository.CategoryRow(9L, "Solar", 1L, false)));
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.createProduct(
+                        new CatalogModels.ProductInput(9L, "Blocked Panel", "Longi", "desc"),
+                        "usr-1",
+                        false)).getStatusCode());
+
+        when(repository.findProductById(10L, true))
+                .thenReturn(Optional.of(new CatalogRepository.ProductRow(10L, 9L, "Solar", "P", "Longi", null, false)));
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.setProductActive(10L, true, "usr-1", false)).getStatusCode());
+
+        // Reactivating variant under inactive product/category is rejected with 409 Conflict
+        when(repository.findVariantById(44L, true)).thenReturn(Optional.of(new CatalogRepository.VariantRow(
+                44L, 10L, "P", 9L, "Solar", "DEMO-PV550", "each", null, null, null,
+                null, null, null, null, null, null, null, false, false, false, true)));
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.setVariantActive(44L, true, "usr-1", false)).getStatusCode());
 
         var reader = authWith("catalog.read");
         assertEquals(6, controller.units(reader).size());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
                 () -> controller.createCategory(reader, new CatalogModels.CategoryInput("Cables"))).getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> controller.deactivateCategory(reader, 9L)).getStatusCode());
 
         var outsider = authWith("warehouse.read");
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
