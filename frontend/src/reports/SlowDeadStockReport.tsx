@@ -1,3 +1,4 @@
+import { PieChart } from '../shared/Charts';
 import { useContext, useState } from 'react';
 import { AlertTriangle, Download, RefreshCw, Search } from 'lucide-react';
 import { AccessContext, quantity, queryPath, useResource } from '../warehouse/api';
@@ -126,6 +127,10 @@ export default function SlowDeadStockReport() {
         </div>
       </div>
 
+      <PieChart title="Stock positions by turnover" unit="positions" items={[
+        { label: 'Healthy', value: value.healthyCount }, { label: 'Slow moving', value: value.slowCount },
+        { label: 'Dead stock', value: value.deadCount, color: '#a75550' },
+      ]} />
       <div className="panel">
         <div className="toolbar">
           <div className="filters">

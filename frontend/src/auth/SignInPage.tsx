@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowRight, Box, KeyRound, Lock } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, KeyRound, Sun } from 'lucide-react';
 import type { Session } from '../warehouse/api';
 import { request } from '../warehouse/api';
 import { Feedback } from '../warehouse/ui';
@@ -9,7 +9,7 @@ export function Brand() {
   return (
     <span className="brand">
       <span className="brand-mark">
-        <Box size={19} aria-hidden="true" />
+        <Sun size={22} strokeWidth={1.8} aria-hidden="true" />
       </span>
       <span>
         Soledify <small>Systems</small>
@@ -27,6 +27,7 @@ export default function SignInPage({
 }) {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [loginError, setLoginError] = useState<Error>();
   const [loginLoading, setLoginLoading] = useState(false);
 
@@ -68,8 +69,9 @@ export default function SignInPage({
   }
 
   return (
-    <main className="sign-in">
-      <section className="panel sign-in-panel" aria-labelledby="access-title">
+    <main className="sign-in sign-in-with-photo">
+      <div className="sign-in-photo" aria-hidden="true" />
+      <section className="sign-in-panel" aria-labelledby="access-title">
         <Brand />
         <h1 id="access-title">Workspace sign in</h1>
         <p>Sign in with your Soledify account to access inventory and project operations.</p>
@@ -87,22 +89,34 @@ export default function SignInPage({
               maxLength={160}
             />
           </label>
-          <label className="field">
-            <span>Password</span>
-            <input
-              type="password"
-              name="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              autoComplete="current-password"
-              maxLength={128}
-            />
-          </label>
+          <div className="field">
+            <label htmlFor="sign-in-password">Password</label>
+            <div className="password-field">
+              <input
+                id="sign-in-password"
+                type={passwordVisible ? 'text' : 'password'}
+                name="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                autoComplete="current-password"
+                maxLength={128}
+              />
+              <button
+                className="button button-icon password-toggle"
+                type="button"
+                aria-label="Show characters"
+                aria-pressed={passwordVisible}
+                onClick={() => setPasswordVisible(!passwordVisible)}
+              >
+                {passwordVisible ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+              </button>
+            </div>
+          </div>
           {loginError && <Feedback error={loginError} />}
           <button className="button primary" type="submit" disabled={loginLoading}>
-            <Lock size={16} aria-hidden="true" />
             {loginLoading ? 'Signing in…' : 'Sign in'}
+            <ArrowRight size={17} aria-hidden="true" />
           </button>
         </form>
 
@@ -111,7 +125,7 @@ export default function SignInPage({
             <KeyRound size={15} aria-hidden="true" />
             <span>Development access token</span>
           </div>
-          <p className="muted">Secondary option for local development and automated test tokens.</p>
+          <p className="muted">Use a token for local development or test accounts.</p>
           <form onSubmit={handleDevTokenLogin}>
             <label className="field">
               <span>Access token</span>

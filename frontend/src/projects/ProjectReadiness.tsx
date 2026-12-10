@@ -1,3 +1,4 @@
+import { PieChart } from '../shared/Charts';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { type Page, quantity, queryPath, useResource } from '../warehouse/api';
@@ -60,6 +61,10 @@ function ReadinessPage({ projectId }: { projectId: string }) {
           <div className="metric-value">{report.value.summary.delayRiskLines}</div>
           <span>Project deadline {project.value.deadline}</span></div>
       </section>
+      <PieChart title="Material dispatch progress" unit="material lines" items={[
+        { label: 'Fully dispatched', value: report.value.summary.fulfilledLines },
+        { label: 'Awaiting full dispatch', value: report.value.summary.materialLines - report.value.summary.fulfilledLines },
+      ]} />
       {report.value.summary.delayRiskLines > 0 && <p role="status">
         Uncovered materials may delay this project. The warning window is {report.value.summary.warningDays} days.
       </p>}

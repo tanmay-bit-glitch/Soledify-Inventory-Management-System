@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "lucide-react": "^1.85.0",
+    "pdfmake": "^0.2.23",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-router-dom": "^7.18.7"
@@ -21,6 +22,7 @@
     "@playwright/test": "^1.65.2",
     "@tailwindcss/vite": "^4.1.0",
     "@types/node": "^26.6.11",
+    "@types/pdfmake": "^0.2.13",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.1.0",

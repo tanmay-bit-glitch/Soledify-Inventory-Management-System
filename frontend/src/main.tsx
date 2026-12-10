@@ -6,6 +6,7 @@ import {
   BriefcaseBusiness,
   Building2,
   ChartNoAxesCombined,
+  ChevronRight,
   ClipboardCheck,
   ClipboardList,
   FileSpreadsheet,
@@ -13,6 +14,7 @@ import {
   LayoutDashboard,
   LockKeyhole,
   LogOut,
+  Menu,
   Package,
   PackageX,
   Repeat2,
@@ -22,8 +24,9 @@ import {
   UserCircle2,
   Users,
   Warehouse as WarehouseIcon,
+  X,
 } from 'lucide-react';
-import { BrowserRouter, Link, Navigate, NavLink, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import WarehouseOverview from './warehouse/Overview';
 import WarehouseDetails from './warehouse/Details';
 import WarehouseForm, { EditWarehouse } from './warehouse/WarehouseForm';
@@ -87,6 +90,9 @@ type ActiveSession = {
 };
 
 function App() {
+  const { pathname } = useLocation();
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const navigationToggle = useRef<HTMLButtonElement>(null);
   const [session, setSession] = useState<ActiveSession>();
   const [booting, setBooting] = useState(true);
   const [signInNotice, setSignInNotice] = useState<string>();
@@ -244,6 +250,68 @@ function App() {
                                 ? '/admin/audit'
                                 : '/account';
 
+  const navigation = [
+    {
+      label: 'Operations',
+      items: [
+        { to: '/dashboard', name: 'Dashboard', icon: LayoutDashboard, visible: !isPortalOnly },
+        { to: '/warehouses', name: 'Warehouses', icon: WarehouseIcon, visible: s.warehouses },
+        { to: '/catalog', name: 'Catalogue', icon: Package, visible: canViewCatalog },
+        { to: '/inventory', name: 'Inventory', icon: ClipboardList, visible: canViewInventory },
+        { to: '/transfers', name: 'Transfers', icon: Repeat2, visible: s.warehouses },
+        { to: '/projects', name: 'Projects', icon: BriefcaseBusiness, visible: s.projects },
+      ],
+    },
+    {
+      label: 'Procurement',
+      items: [
+        { to: '/suppliers', name: 'Suppliers', icon: Users, visible: s.suppliers },
+        { to: '/purchase-orders', name: 'Purchase Orders', icon: FileText, visible: s.purchaseOrders },
+        { to: '/grns', name: 'Goods Receipts', icon: ClipboardCheck, visible: s.grns },
+      ],
+    },
+    {
+      label: 'Commercial',
+      items: [
+        { to: '/customers', name: 'Customers', icon: Users, visible: s.customers },
+        { to: '/quotations', name: 'Quotations', icon: FileSpreadsheet, visible: s.quotations },
+        { to: '/sales-orders', name: 'Sales Orders', icon: ShoppingCart, visible: s.salesOrders },
+      ],
+    },
+    {
+      label: 'Reports & insights',
+      items: [
+        { to: '/insights', name: 'Insights', icon: ChartNoAxesCombined, visible: s.warehouses || s.projects },
+        { to: '/analytics', name: 'Sales & Inventory', icon: BarChart3, visible: s.analytics },
+        { to: '/performance', name: 'Performance', icon: Award, visible: s.analytics },
+        { to: '/reports/stock-aging', name: 'Slow/Dead Stock', icon: PackageX, visible: s.analytics || s.warehouses },
+      ],
+    },
+    {
+      label: 'Portals',
+      items: [
+        { to: '/portal/supplier', name: 'Supplier Portal', icon: Building2, visible: s.supplierPortal },
+        { to: '/portal/customer', name: 'Customer Portal', icon: UserCheck, visible: s.customerPortal },
+      ],
+    },
+    {
+      label: 'Administration',
+      items: [
+        { to: '/admin/users', name: 'Users', icon: Users, visible: canViewUsers },
+        { to: '/admin/roles', name: 'Roles', icon: LockKeyhole, visible: canViewRoles },
+        { to: '/admin/audit', name: 'Audit Logs', icon: ScrollText, visible: canViewAudit },
+        { to: '/account', name: 'Account', icon: UserCircle2, visible: true },
+      ],
+    },
+  ].map(({ label, items }) => ({ label, items: items.filter((item) => item.visible) }))
+    .filter(({ items }) => items.length > 0);
+
+  const matchesPath = ({ to }: { to: string }) => pathname === to || pathname.startsWith(to + '/');
+  const currentGroup = navigation.find(({ items }) => items.some(matchesPath));
+  const currentItem = currentGroup?.items.find(matchesPath);
+  const initials = session.profile.displayName.trim().split(/\s+/).slice(0, 2)
+    .map((name) => [...name][0]).join('').toUpperCase() || '?';
+
   return (
     <AuthContext.Provider
       value={{
@@ -258,158 +326,64 @@ function App() {
         <a className="skip-link" href="#content">
           Skip to main content
         </a>
-        <header className="topbar">
-          <Link to={home} aria-label="Soledify Systems workspace">
+        <div className="layout">
+          <Link className="workspace-brand" to={home} aria-label="Soledify Systems workspace">
             <Brand />
           </Link>
-          <div className="topbar-end">
-            {session.overview.developmentData && <span className="sample-label">Development data</span>}
-            <span className="user-pill" title={session.profile.subject}>
-              {session.profile.displayName}
-            </span>
-            <button className="button sign-out" type="button" onClick={signOut}>
-              <LogOut size={16} aria-hidden="true" />
-              Sign out
+          <header className="topbar">
+            <button
+              ref={navigationToggle}
+              className="button button-icon navigation-toggle"
+              type="button"
+              aria-label="Browse workspace navigation"
+              aria-controls="workspace-navigation"
+              aria-expanded={navigationOpen}
+              onClick={() => setNavigationOpen(!navigationOpen)}
+            >
+              {navigationOpen ? <X size={20} aria-hidden="true" /> : <Menu size={20} aria-hidden="true" />}
             </button>
-          </div>
-        </header>
-        <div className="layout">
+            <div className="workspace-location" aria-label="Current section">
+              <span>{currentGroup?.label ?? 'Workspace'}</span>
+              {currentItem && <><ChevronRight size={14} aria-hidden="true" /><strong>{currentItem.name}</strong></>}
+            </div>
+            <div className="topbar-end">
+              {session.overview.developmentData && (
+                <span className="sample-label" title="Development data">
+                  <span className="sample-label-full">Development data</span>
+                  <span className="sample-label-short">Dev data</span>
+                </span>
+              )}
+              <span className="user-avatar" title={session.profile.displayName} aria-hidden="true">{initials}</span>
+              <span className="user-pill" title={session.profile.subject}>{session.profile.displayName}</span>
+              <button className="button sign-out" type="button" aria-label="Sign out" onClick={signOut}>
+                <LogOut size={16} aria-hidden="true" />
+                <span>Sign out</span>
+              </button>
+            </div>
+          </header>
           <aside className="sidebar">
-            <nav aria-label="Main navigation">
-              {!isPortalOnly && (
-                <NavLink to="/dashboard">
-                  <LayoutDashboard size={18} aria-hidden="true" />
-                  Dashboard
-                </NavLink>
-              )}
-              {session.overview.warehouses && (
-                <NavLink to="/warehouses">
-                  <WarehouseIcon size={18} aria-hidden="true" />
-                  Warehouses
-                </NavLink>
-              )}
-              {session.overview.warehouses && (
-                <NavLink to="/transfers">
-                  <Repeat2 size={18} aria-hidden="true" />
-                  Transfers
-                </NavLink>
-              )}
-              {(session.overview.warehouses || session.overview.projects) && (
-                <NavLink to="/insights">
-                  <ChartNoAxesCombined size={18} aria-hidden="true" />
-                  Insights
-                </NavLink>
-              )}
-              {session.overview.projects && (
-                <NavLink to="/projects">
-                  <BriefcaseBusiness size={18} aria-hidden="true" />
-                  Projects
-                </NavLink>
-              )}
-              {canViewCatalog && (
-                <NavLink to="/catalog">
-                  <Package size={18} aria-hidden="true" />
-                  Catalogue
-                </NavLink>
-              )}
-              {canViewInventory && (
-                <NavLink to="/inventory">
-                  <ClipboardList size={18} aria-hidden="true" />
-                  Inventory
-                </NavLink>
-              )}
-              {(s.suppliers || s.purchaseOrders || s.grns) && <div className="sidebar-section">Procurement</div>}
-              {s.suppliers && (
-                <NavLink to="/suppliers">
-                  <Users size={18} aria-hidden="true" />
-                  Suppliers
-                </NavLink>
-              )}
-              {s.purchaseOrders && (
-                <NavLink to="/purchase-orders">
-                  <FileText size={18} aria-hidden="true" />
-                  Purchase Orders
-                </NavLink>
-              )}
-              {s.grns && (
-                <NavLink to="/grns">
-                  <ClipboardCheck size={18} aria-hidden="true" />
-                  Goods Receipts
-                </NavLink>
-              )}
-              {(s.customers || s.quotations || s.salesOrders) && <div className="sidebar-section">Commercial</div>}
-              {s.customers && (
-                <NavLink to="/customers">
-                  <Users size={18} aria-hidden="true" />
-                  Customers
-                </NavLink>
-              )}
-              {s.quotations && (
-                <NavLink to="/quotations">
-                  <FileSpreadsheet size={18} aria-hidden="true" />
-                  Quotations
-                </NavLink>
-              )}
-              {s.salesOrders && (
-                <NavLink to="/sales-orders">
-                  <ShoppingCart size={18} aria-hidden="true" />
-                  Sales Orders
-                </NavLink>
-              )}
-              {(s.analytics || s.warehouses) && <div className="sidebar-section">Reports &amp; BI</div>}
-              {s.analytics && (
-                <NavLink to="/analytics">
-                  <BarChart3 size={18} aria-hidden="true" />
-                  Sales &amp; Inventory
-                </NavLink>
-              )}
-              {s.analytics && (
-                <NavLink to="/performance">
-                  <Award size={18} aria-hidden="true" />
-                  Performance
-                </NavLink>
-              )}
-              {(s.analytics || s.warehouses) && (
-                <NavLink to="/reports/stock-aging">
-                  <PackageX size={18} aria-hidden="true" />
-                  Slow/Dead Stock
-                </NavLink>
-              )}
-              {(s.supplierPortal || s.customerPortal) && <div className="sidebar-section">Portals</div>}
-              {s.supplierPortal && (
-                <NavLink to="/portal/supplier">
-                  <Building2 size={18} aria-hidden="true" />
-                  Supplier Portal
-                </NavLink>
-              )}
-              {s.customerPortal && (
-                <NavLink to="/portal/customer">
-                  <UserCheck size={18} aria-hidden="true" />
-                  Customer Portal
-                </NavLink>
-              )}
-              {canViewUsers && (
-                <NavLink to="/admin/users">
-                  <Users size={18} aria-hidden="true" />
-                  Users
-                </NavLink>
-              )}
-              {canViewRoles && (
-                <NavLink to="/admin/roles">
-                  <LockKeyhole size={18} aria-hidden="true" />
-                  Roles
-                </NavLink>
-              )}
-              {canViewAudit && (
-                <NavLink to="/admin/audit">
-                  <ScrollText size={18} aria-hidden="true" />
-                  Audit Logs
-                </NavLink>
-              )}
-              <NavLink to="/account">
-                <UserCircle2 size={18} aria-hidden="true" />
-                Account
-              </NavLink>
+            <nav
+              aria-label="Main navigation"
+              className={navigationOpen ? 'workspace-nav is-open' : 'workspace-nav'}
+              id="workspace-navigation"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && navigationOpen) {
+                  setNavigationOpen(false);
+                  navigationToggle.current?.focus();
+                }
+              }}
+            >
+              {navigation.map(({ label, items }) => (
+                <div className="sidebar-group" key={label}>
+                  <div className="sidebar-section">{label}</div>
+                  {items.map(({ to, name, icon: Icon }) => (
+                    <NavLink key={to} to={to} onClick={() => setNavigationOpen(false)}>
+                      <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+                      {name}
+                    </NavLink>
+                  ))}
+                </div>
+              ))}
             </nav>
           </aside>
           <main id="content" className="content" tabIndex={-1}>

@@ -36,8 +36,11 @@ export default function WarehouseOverview({ overview }: { overview: Overview }) 
   ];
 
   return <>
-    <PageHeading title="Warehouse overview" description="Manage warehouse sites, storage locations and solar material stock."
-      action={overview.canCreate && <Link className="button primary" to="/warehouses/new"><Plus size={18} aria-hidden="true" />Add warehouse</Link>} />
+    <PageHeading featured title="Warehouse overview" description="Check stock, find storage sites and track transfers."
+      action={<div className="actions">
+        {overview.canCreate && <Link className="button primary" to="/warehouses/new"><Plus size={18} aria-hidden="true" />Add warehouse</Link>}
+        <Link className="button" to="/transfers">View transfers<ArrowUpRight size={17} aria-hidden="true" /></Link>
+      </div>} />
     <section className="metrics" aria-label="Warehouse metrics">
       {stats.map(({ label, value, sub, icon: Icon }) => <article className="metric" key={label}>
         <div className="metric-label"><Icon size={17} aria-hidden="true" />{label}</div>

@@ -1,3 +1,4 @@
+import { ScoreChart } from '../shared/Charts';
 import { useContext, useState, type FormEvent } from 'react';
 import { Award, Download, Pencil, Plus, RefreshCw, Users, X } from 'lucide-react';
 import { AccessContext, request, useResource } from '../warehouse/api';
@@ -190,6 +191,11 @@ export default function Performance({ canManage }: { canManage: boolean }) {
         </button>
       </div>
 
+      {tab === 'suppliers' ? <ScoreChart title="Top supplier scores (out of 100)" scores={suppliers.map(s => ({
+        id: s.supplierId, name: s.companyName, value: s.overallScore,
+      }))} /> : <ScoreChart title="Top employee scores" scores={employees.map(e => ({
+        id: e.employeeId, name: e.fullName, value: e.totalScore,
+      }))} />}
       {tab === 'suppliers' && (
         <div className="panel">
           <div className="toolbar">

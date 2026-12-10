@@ -8,6 +8,7 @@ const apiProxy = {
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  optimizeDeps: { include: ['pdfmake/build/pdfmake', 'pdfmake/build/vfs_fonts'] },
   server: {
     host: '127.0.0.1',
     strictPort: true,

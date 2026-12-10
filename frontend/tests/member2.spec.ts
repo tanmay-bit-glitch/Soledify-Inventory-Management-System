@@ -62,16 +62,20 @@ test('navigates and interacts with all Member 2 modules', async ({ page }) => {
   await page.getByRole('link', { name: 'Sales & Inventory' }).click();
   await expect(page.getByRole('heading', { name: 'Sales & Inventory Analytics' })).toBeVisible();
   await expect(page.getByText('Inventory Value by Category')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Daily sales order value' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sales Orders by Status' })).toBeVisible();
   await expect(page.getByText('Restricted').first()).toBeVisible();
 
   await page.getByRole('link', { name: 'Performance' }).click();
   await expect(page.getByRole('heading', { name: 'Supplier & Employee Performance' })).toBeVisible();
   await expect(page.getByText('SunPeak Solar Supply Pvt Ltd').first()).toBeVisible();
   await page.getByRole('tab', { name: 'Employee Performance' }).click();
-  await expect(page.getByText('Arjun Rao')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Top employee scores' })).toBeVisible();
+  await expect(page.getByRole('table').getByText('Arjun Rao', { exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: 'Slow/Dead Stock' }).click();
   await expect(page.getByRole('heading', { name: 'Slow & Dead Stock Reports' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Stock positions by turnover' })).toBeVisible();
   await expect(page.getByText('DEMO-INV5-OLD')).toBeVisible();
   await expect(page.getByText('Restricted').first()).toBeVisible();
 

@@ -1,114 +1,68 @@
-import { AlertTriangle, BriefcaseBusiness, ClipboardCheck, Layers3, Package, RefreshCw, ShoppingCart, Warehouse as WarehouseIcon } from 'lucide-react';
+import { PieChart } from '../shared/Charts';
+import { useState } from 'react';
+import { buildOperationsReport, type DashboardSummary } from './operationsReport';
+import { AlertTriangle, ArrowUpRight, Download, Layers3, Package, RefreshCw, Warehouse as WarehouseIcon } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { formatDate, formatMoney } from '../shared/exportDownload';
 import { quantity, timestamp, useResource } from '../warehouse/api';
 import { Empty, Feedback, Loading, PageHeading } from '../warehouse/ui';
 
-type WarehouseMetrics = {
-  totalWarehouses: number;
-  activeWarehouses: number;
-  skuCount: number;
-  totalPhysicalUnits: number;
-  totalAvailableUnits: number;
-  totalReservedUnits: number;
-  totalIncomingUnits: number;
-  totalOutgoingUnits: number;
-  lowStockPositions: number;
-  pendingTransfers: number;
-  totalInventoryValue?: number | null;
-  costRedacted: boolean;
-};
-
-type ProcurementMetrics = {
-  activeSuppliers?: number | null;
-  draftPurchaseOrders?: number | null;
-  submittedPurchaseOrders?: number | null;
-  openPurchaseOrders?: number | null;
-  draftGrns?: number | null;
-  postedGrnsLast30Days?: number | null;
-};
-
-type CommercialMetrics = {
-  activeCustomers?: number | null;
-  openQuotations?: number | null;
-  draftSalesOrders?: number | null;
-  confirmedSalesOrders?: number | null;
-  shippedSalesOrdersLast30Days?: number | null;
-  salesRevenueLast30Days?: number | null;
-};
-
-type ProjectMetrics = {
-  totalProjects: number;
-  activeProjects: number;
-  completedProjects: number;
-  activeReservations: number;
-};
-
-type CatalogMetrics = {
-  categories: number;
-  products: number;
-  variants: number;
-};
-
-type RecentMovement = {
-  id: number;
-  warehouseCode: string;
-  warehouseName: string;
-  binCode: string;
-  sku: string;
-  material: string;
-  movementType: string;
-  quantityDelta: number;
-  reference: string;
-  actor: string;
-  occurredAt: string;
-};
-
-type DashboardSummary = {
-  actor: string;
-  generatedAt: string;
-  warehouseAll: boolean;
-  costVisible: boolean;
-  warehouse?: WarehouseMetrics | null;
-  procurement?: ProcurementMetrics | null;
-  commercial?: CommercialMetrics | null;
-  projects?: ProjectMetrics | null;
-  catalog?: CatalogMetrics | null;
-  recentMovements?: RecentMovement[];
-};
-
 export default function DashboardPage() {
   const { value, loading, error, reload } = useResource<DashboardSummary>('/api/dashboard/summary');
+
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<Error>();
 
   if (loading && !value) return <Loading>Loading unified dashboard…</Loading>;
   if (error) return <Feedback error={error} retry={reload} />;
   if (!value) return <Empty>Dashboard metrics are unavailable.</Empty>;
 
-  const hasAnySection = Boolean(
-    value.warehouse || value.procurement || value.commercial || value.projects || value.catalog,
-  );
+  const report = buildOperationsReport(value);
+
+  async function downloadSummary() {
+    setExporting(true);
+    setExportError(undefined);
+    try {
+      const { downloadOperationsPdf } = await import('./operationsPdf');
+      await downloadOperationsPdf(report);
+    } catch {
+      setExportError(new Error('The PDF could not be downloaded. Please try again.'));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   return (
-    <section>
+    <section className="operations-dashboard">
       <PageHeading
+        featured
         title="Unified Operations Dashboard"
         description={
           value.warehouseAll
-            ? 'Cross-module summary across warehouses, procurement, commercial sales, projects, and stock movements.'
-            : 'Scoped summary filtered strictly to your assigned warehouses and projects.'
+            ? 'Monitor stock, incoming orders, sales and project allocations in one place.'
+            : 'Monitor stock and activity for your assigned warehouses and projects.'
         }
         action={
-          <div className="actions">
-            <small className="muted">Last updated: {timestamp(value.generatedAt)}</small>
-            <button className="button" type="button" onClick={reload}>
-              <RefreshCw size={16} aria-hidden="true" />
-              Refresh
-            </button>
+          <div className="dashboard-refresh">
+            <div className="actions">
+              {value.warehouse && <Link className="button primary" to="/warehouses">
+                View warehouses <ArrowUpRight size={17} aria-hidden="true" />
+              </Link>}
+              <button className="button" type="button" onClick={downloadSummary} disabled={exporting}>
+                <Download size={16} aria-hidden="true" />{exporting ? 'Preparing PDF…' : 'Download summary PDF'}
+              </button>
+              <button className="button" type="button" onClick={reload} disabled={loading}>
+                <RefreshCw size={16} aria-hidden="true" />
+                {loading ? 'Refreshing…' : 'Refresh'}
+              </button>
+            </div>
+            <small className="muted">Updated {timestamp(value.generatedAt)}</small>
           </div>
         }
       />
 
-      {!hasAnySection && (
+      {exportError && <Feedback error={exportError} />}
+      {!report.sections.length && (
         <section className="panel">
           <Empty>No operational KPIs are visible for your current permission set.</Empty>
         </section>
@@ -163,134 +117,38 @@ export default function DashboardPage() {
         </section>
       )}
 
-      <div className="grid-two">
-        {value.procurement && (
-          <section className="panel">
-            <div className="panel-header">
-              <div className="panel-title">
-                <ClipboardCheck size={18} aria-hidden="true" />
-                <h2>Procurement &amp; Receiving</h2>
-              </div>
-              <Link className="cell-link" to="/purchase-orders">Open POs</Link>
-            </div>
-            <div className="metrics">
-              {value.procurement.draftPurchaseOrders != null && (
-                <div className="metric">
-                  <div className="metric-label">Draft / Submitted POs</div>
-                  <div className="metric-value">
-                    {quantity(value.procurement.draftPurchaseOrders)} / {quantity(value.procurement.submittedPurchaseOrders ?? 0)}
-                  </div>
-                </div>
-              )}
-              {value.procurement.openPurchaseOrders != null && (
-                <div className="metric">
-                  <div className="metric-label">Open for GRN</div>
-                  <div className="metric-value">{quantity(value.procurement.openPurchaseOrders)}</div>
-                </div>
-              )}
-              {value.procurement.draftGrns != null && (
-                <div className="metric">
-                  <div className="metric-label">Draft GRNs / 30d Posted</div>
-                  <div className="metric-value">
-                    {quantity(value.procurement.draftGrns)} / {quantity(value.procurement.postedGrnsLast30Days ?? 0)}
-                  </div>
-                </div>
-              )}
-              {value.procurement.activeSuppliers != null && (
-                <div className="metric">
-                  <div className="metric-label">Active Suppliers</div>
-                  <div className="metric-value">{quantity(value.procurement.activeSuppliers)}</div>
-                </div>
-              )}
-            </div>
-          </section>
-        )}
+      {report.stock.length > 0 && (
+        <div className="grid-two dashboard-charts">
+        <figure className="panel stock-figure">
+          <figcaption><h2>Stock by status</h2><p className="muted">Units across your visible warehouses. Each bar uses the same scale.</p></figcaption>
+          <dl>{report.stock.map((bar) => <div className="stock-row" key={bar.label}>
+            <dt>{bar.label}</dt>
+            <dd>
+              <span className="stock-track" aria-hidden="true">
+                <i style={{ left: bar.start + '%', width: bar.width + '%', background: bar.color }} />
+                <i className="stock-zero" style={{ left: bar.zero + '%' }} />
+              </span>
+              <strong>{quantity(bar.value)}</strong>
+            </dd>
+          </div>)}</dl>
+        </figure>
+        <PieChart title="On-hand stock allocation" items={report.onHand} unit="units" />
+        </div>
+      )}
 
-        {value.commercial && (
-          <section className="panel">
+      {report.sections.length > 0 && <section className="operations-summary" aria-labelledby="operations-summary">
+        <h2 id="operations-summary">Operations summary</h2>
+        {report.highlights && <p className="report-highlights">{report.highlights}</p>}
+        <div className="grid-two">
+          {report.sections.map((section) => <article className="panel" key={section.title}>
             <div className="panel-header">
-              <div className="panel-title">
-                <ShoppingCart size={18} aria-hidden="true" />
-                <h2>Commercial &amp; Sales Orders</h2>
-              </div>
-              <Link className="cell-link" to="/sales-orders">Open Sales Orders</Link>
+              <h3>{section.title}</h3>
+              <Link className="cell-link" to={section.path}>{section.link}</Link>
             </div>
-            <div className="metrics">
-              {value.commercial.confirmedSalesOrders != null && (
-                <div className="metric">
-                  <div className="metric-label">Confirmed / To Ship</div>
-                  <div className="metric-value">{quantity(value.commercial.confirmedSalesOrders)}</div>
-                  <div className="muted">{quantity(value.commercial.draftSalesOrders ?? 0)} draft(s)</div>
-                </div>
-              )}
-              {value.commercial.salesRevenueLast30Days != null && (
-                <div className="metric">
-                  <div className="metric-label">30d Sales Revenue</div>
-                  <div className="metric-value">{formatMoney(value.commercial.salesRevenueLast30Days)}</div>
-                  <div className="muted">{quantity(value.commercial.shippedSalesOrdersLast30Days ?? 0)} shipped/delivered</div>
-                </div>
-              )}
-              {value.commercial.openQuotations != null && (
-                <div className="metric">
-                  <div className="metric-label">Open Quotations</div>
-                  <div className="metric-value">{quantity(value.commercial.openQuotations)}</div>
-                </div>
-              )}
-              {value.commercial.activeCustomers != null && (
-                <div className="metric">
-                  <div className="metric-label">Active Customers</div>
-                  <div className="metric-value">{quantity(value.commercial.activeCustomers)}</div>
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-
-        {value.projects && (
-          <section className="panel">
-            <div className="panel-header">
-              <div className="panel-title">
-                <BriefcaseBusiness size={18} aria-hidden="true" />
-                <h2>Projects &amp; Allocations</h2>
-              </div>
-              <Link className="cell-link" to="/projects">Open Projects</Link>
-            </div>
-            <div className="metrics">
-              <div className="metric">
-                <div className="metric-label">Active Projects</div>
-                <div className="metric-value">{quantity(value.projects.activeProjects)}</div>
-                <div className="muted">of {quantity(value.projects.totalProjects)} visible</div>
-              </div>
-              <div className="metric">
-                <div className="metric-label">Active Reservations</div>
-                <div className="metric-value">{quantity(value.projects.activeReservations)}</div>
-                <div className="muted">{quantity(value.projects.completedProjects)} completed</div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {value.catalog && (
-          <section className="panel">
-            <div className="panel-header">
-              <div className="panel-title">
-                <Package size={18} aria-hidden="true" />
-                <h2>Product Catalogue</h2>
-              </div>
-              <Link className="cell-link" to="/catalog">Open Catalogue</Link>
-            </div>
-            <div className="metrics">
-              <div className="metric">
-                <div className="metric-label">Products &amp; SKUs</div>
-                <div className="metric-value">{quantity(value.catalog.variants)}</div>
-                <div className="muted">
-                  {quantity(value.catalog.products)} products across {quantity(value.catalog.categories)} categories
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-      </div>
+            <dl>{section.rows.map(([label, display]) => <div key={label}><dt>{label}</dt><dd>{display}</dd></div>)}</dl>
+          </article>)}
+        </div>
+      </section>}
 
       {value.recentMovements && (
         <section className="panel" aria-labelledby="recent-movements-heading">
@@ -321,7 +179,9 @@ export default function DashboardPage() {
                       <td><strong>{m.warehouseCode}</strong> <small>{m.binCode}</small></td>
                       <td><strong>{m.sku}</strong><small>{m.material}</small></td>
                       <td><span className="status">{m.movementType}</span></td>
-                      <td className="numeric">{quantity(m.quantityDelta)}</td>
+                      <td className={m.quantityDelta > 0 ? 'numeric quantity-in' : 'numeric'}>
+                        {m.quantityDelta > 0 && '+'}{quantity(m.quantityDelta)}
+                      </td>
                       <td>{m.reference}</td>
                       <td>{m.actor}</td>
                     </tr>

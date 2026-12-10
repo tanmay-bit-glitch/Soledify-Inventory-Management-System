@@ -1,3 +1,5 @@
+import { PieChart } from '../shared/Charts';
+import SalesTrend from './SalesTrend';
 import { useContext, useState } from 'react';
 import { BarChart3, Download, Package, RefreshCw, TrendingUp } from 'lucide-react';
 import { AccessContext, quantity, queryPath, useResource } from '../warehouse/api';
@@ -63,7 +65,7 @@ function BarPanel({ title, items, moneyValues = true, fillClass = '' }: {
                   <span>{restricted ? 'Restricted' : (moneyValues ? formatMoney(metricVal) : quantity(metricVal ?? 0))}</span>
                 </div>
                 <div className="bar-track">
-                  <div className={`bar-fill ${fillClass}`} style={{ width: `${Math.max(4, (fillNumerator / max) * 100)}%` }} />
+                  <div className={`bar-fill ${fillClass}`} style={{ width: `${Math.max(0, (fillNumerator / max) * 100)}%` }} />
                 </div>
               </div>
             );
@@ -153,10 +155,14 @@ export default function SalesInventoryAnalytics() {
         </div>
       </div>
 
+      <SalesTrend days={value.salesTrend} />
       <div className="grid-two">
         <BarPanel title="Inventory Value by Category" items={value.inventoryByCategory} />
         <BarPanel title="Inventory Value by Warehouse" items={value.inventoryByWarehouse} fillClass="orange" />
-        <BarPanel title="Sales Orders by Status" items={value.salesByStatus} fillClass="green" />
+        <PieChart title="Sales Orders by Status" unit="orders" items={value.salesByStatus.map(item => ({
+          label: item.label.replaceAll('_', ' ').toLowerCase(), value: item.count,
+          detail: item.value == null ? undefined : formatMoney(item.value),
+        }))} />
         <BarPanel title="Stock Movements (Units)" items={value.movementBreakdown} moneyValues={false} />
       </div>
 

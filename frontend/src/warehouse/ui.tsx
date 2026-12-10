@@ -4,8 +4,13 @@ import { Link } from 'react-router-dom';
 import type { Page } from './api';
 import { quantity } from './api';
 
-export function PageHeading({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
-  return <div className="page-heading">
+export function PageHeading({ title, description, action, featured = false }: {
+  title: string;
+  description?: string;
+  action?: ReactNode;
+  featured?: boolean;
+}) {
+  return <div className={featured ? 'page-heading featured-heading' : 'page-heading'}>
     <div><h1>{title}</h1>{description && <p>{description}</p>}</div>
     {action}
   </div>;
